@@ -50,6 +50,9 @@ class Language {
         // 合并子编辑器（Menu Char/Dialogue/Note Splash/Hold Cover）专属语言包
         SubEditorsLanguage.mergeInto(currentLang, lang);
 
+        // 合并 MIDI Player 专属语言包（assets/languages/midi_player/{lang}.json）
+        MidiPlayerLanguage.mergeInto(currentLang, lang);
+
         // 设置 UI 组件默认字体，确保下拉框/数字框/输入框能正确显示 CJK 字符
         PsychUIInputText.defaultFont = Paths.font(get('uitab_font'));
 
@@ -450,5 +453,46 @@ class ScoreLanguage
 		if (scoreLang.exists('lname_' + token))
 			return scoreLang.get('lname_' + token);
 		return token;
+	}
+}
+
+/** MIDI Player 专属本地化包（本模块子类型 backend.Language.MidiPlayerLanguage）。 */
+class MidiPlayerLanguage
+{
+	public static function mergeInto(target:Map<String, String>, lang:String):Void
+	{
+		if (tryMerge(target, 'assets/languages/midi_player/$lang.json'))
+			return;
+		if (lang != 'en_us')
+			tryMerge(target, 'assets/languages/midi_player/en_us.json');
+	}
+
+	public static function get(key:String, ?defaultValue:String):String
+	{
+		var val:String = Language.get(key);
+		if (val != null && val != key)
+			return val;
+		if (defaultValue != null)
+			return defaultValue;
+		return key;
+	}
+
+	private static function tryMerge(target:Map<String, String>, path:String):Bool
+	{
+		if (!Assets.exists(path))
+			return false;
+
+		try
+		{
+			var parsed:Dynamic = Json.parse(Assets.getText(path));
+			for (key in Reflect.fields(parsed))
+				target.set(key, Reflect.field(parsed, key));
+			return true;
+		}
+		catch (e:Dynamic)
+		{
+			trace('MidiPlayerLanguage merge error (' + path + '): ' + e);
+			return false;
+		}
 	}
 }

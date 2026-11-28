@@ -500,6 +500,9 @@ import haxe.io.BytesInput;
 	// KeyViewer 轨迹速度（像素/秒），可在设置中调节
 	public var keyViewerTrailSpeed:Float = 300;
 
+	// MIDI Player 采样率（22050 / 44100 / 48000），播放器内可切换
+	public var midiSampleRate:Int = 48000;
+
 }
 
 class ClientPrefs {

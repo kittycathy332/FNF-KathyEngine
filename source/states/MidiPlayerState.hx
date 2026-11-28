@@ -2,6 +2,8 @@ package states;
 
 import backend.MusicBeatState;
 import backend.Paths;
+import backend.Language;
+import backend.ClientPrefs;
 import backend.midi.MidiFilePicker;
 import backend.midi.MidiStream;
 import backend.midi.MidiStreamPlayer;
@@ -21,9 +23,29 @@ class MidiPlayerState extends MusicBeatState
 	static inline var WAVE_W:Int = 600;
 	static inline var WAVE_H:Int = 140;
 	static inline var BAR_W:Int = 600;
+	/** 播放器全局字体：默认 unifont（覆盖 CJK、16px 网格最锐利），语言包可覆盖 */
+	static var uiFont:String = null;
+
+	inline function tr(key:String, ?params:Array<String>):String
+	{
+		return Language.get(key, params);
+	}
+
+	inline function fontPath():String
+	{
+		if (uiFont == null)
+		{
+			var configured = Language.get('midi_font');
+			uiFont = (configured == null || configured == 'midi_font') ? 'unifont-18.0.01.otf' : configured;
+		}
+		return Paths.font(uiFont);
+	}
 
 	var player:MidiStreamPlayer = null;
-	var status:String = "Ready - no file loaded";
+	/** 已加载的 MIDI 原始字节/名称，用于切换采样率时无损重建 */
+	var currentBytes:haxe.io.Bytes = null;
+	var currentName:String = "untitled.mid";
+	var status:String = Language.get('midi_status_ready');
 	var lastFinished:Bool = false;
 	var unlimitedVoices:Bool = false;
 
@@ -31,14 +53,15 @@ class MidiPlayerState extends MusicBeatState
 	var statusText:FlxText;
 	var fileText:FlxText;
 	var timeText:FlxText;
-	var infoText:FlxText;
+	var leftInfoText:FlxText;
+	var rightInfoText:FlxText;
 	var hintText:FlxText;
 
 	var progressBg:FlxSprite;
 	var progressFill:FlxSprite;
 	var progressHead:FlxSprite;
 	var displayProgress:Float = 0;
-	var uiTick:Int = 0;
+	var measuredFps:Float = 0;
 
 	var waveSprite:FlxSprite;
 	var waveBitmap:BitmapData;
@@ -52,6 +75,12 @@ class MidiPlayerState extends MusicBeatState
 	var backBtnText:FlxText;
 	var voiceModeBtnBg:FlxSprite;
 	var voiceModeBtnText:FlxText;
+	var sampleRateBtnBg:FlxSprite;
+	var sampleRateBtnText:FlxText;
+
+	/** 采样率切换档位，索引对应 SAMPLE_RATES */
+	static final SAMPLE_RATES:Array<Int> = [22050, 44100, 48000];
+	var sampleRateIndex:Int = 2; // 默认 48000
 
 	override function create():Void
 	{
@@ -66,20 +95,20 @@ class MidiPlayerState extends MusicBeatState
 		bg.scrollFactor.set();
 		add(bg);
 
-		titleText = new FlxText(0, 28, 0, "MIDI PLAYER", 32);
-		titleText.setFormat(Paths.font('vcr.ttf'), 32, FlxColor.WHITE, CENTER, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
+		titleText = new FlxText(0, 28, 0, tr('midi_title'), 32);
+		titleText.setFormat(fontPath(), 32, FlxColor.WHITE, CENTER, FlxTextBorderStyle.NONE);
 		titleText.screenCenter(X);
 		titleText.scrollFactor.set();
 		add(titleText);
 
-		statusText = new FlxText(0, 78, 0, "", 18);
-		statusText.setFormat(Paths.font('vcr.ttf'), 18, 0xFF57F287, CENTER, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
+		statusText = new FlxText(0, 78, 0, "", 16);
+		statusText.setFormat(fontPath(), 16, 0xFF57F287, CENTER, FlxTextBorderStyle.NONE);
 		statusText.screenCenter(X);
 		statusText.scrollFactor.set();
 		add(statusText);
 
 		fileText = new FlxText(0, 106, 0, "", 16);
-		fileText.setFormat(Paths.font('vcr.ttf'), 16, 0xFFBBBBBB, CENTER, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
+		fileText.setFormat(fontPath(), 16, 0xFFBBBBBB, CENTER, FlxTextBorderStyle.NONE);
 		fileText.screenCenter(X);
 		fileText.scrollFactor.set();
 		add(fileText);
@@ -100,7 +129,7 @@ class MidiPlayerState extends MusicBeatState
 		add(progressHead);
 
 		timeText = new FlxText(0, 168, 0, "", 16);
-		timeText.setFormat(Paths.font('vcr.ttf'), 16, FlxColor.WHITE, CENTER, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
+		timeText.setFormat(fontPath(), 16, FlxColor.WHITE, CENTER, FlxTextBorderStyle.NONE);
 		timeText.screenCenter(X);
 		timeText.scrollFactor.set();
 		add(timeText);
@@ -112,25 +141,40 @@ class MidiPlayerState extends MusicBeatState
 		waveSprite.scrollFactor.set();
 		add(waveSprite);
 
-		infoText = new FlxText(0, 358, 0, "", 14);
-		infoText.setFormat(Paths.font('vcr.ttf'), 14, 0xFF888888, CENTER, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
-		infoText.screenCenter(X);
-		infoText.scrollFactor.set();
-		add(infoText);
+		// 左右信息面板：左侧玩法统计，右侧线程/渲染/元数据。
+		// unifont 16px，无描边（点阵字体描边会糊）。
+		leftInfoText = new FlxText(16, 58, 300, "", 16);
+		leftInfoText.setFormat(fontPath(), 16, 0xFF57F287, LEFT, FlxTextBorderStyle.NONE);
+		leftInfoText.scrollFactor.set();
+		add(leftInfoText);
+
+		rightInfoText = new FlxText(FlxG.width - 316, 58, 300, "", 16);
+		// 也用 LEFT：配合 pad() 的固定列宽，标签列与数值列都能逐行对齐
+		rightInfoText.setFormat(fontPath(), 16, 0xFF57F287, LEFT, FlxTextBorderStyle.NONE);
+		rightInfoText.scrollFactor.set();
+		add(rightInfoText);
 
 		var buttonY:Float = 410;
-		openBtnBg = makeButton(FlxG.width * 0.5 - 260, buttonY, 160, "OPEN MIDI");
-		stopBtnBg = makeButton(FlxG.width * 0.5 - 80, buttonY, 160, "STOP");
-		backBtnBg = makeButton(FlxG.width * 0.5 + 100, buttonY, 160, "BACK");
-		openBtnText = makeButtonLabel(openBtnBg, "OPEN MIDI");
-		stopBtnText = makeButtonLabel(stopBtnBg, "STOP");
-		backBtnText = makeButtonLabel(backBtnBg, "BACK");
+		openBtnBg = makeButton(FlxG.width * 0.5 - 260, buttonY, 160, tr('midi_btn_open'));
+		stopBtnBg = makeButton(FlxG.width * 0.5 - 80, buttonY, 160, tr('midi_btn_stop'));
+		backBtnBg = makeButton(FlxG.width * 0.5 + 100, buttonY, 160, tr('midi_btn_back'));
+		openBtnText = makeButtonLabel(openBtnBg, tr('midi_btn_open'));
+		stopBtnText = makeButtonLabel(stopBtnBg, tr('midi_btn_stop'));
+		backBtnText = makeButtonLabel(backBtnBg, tr('midi_btn_back'));
 
-		voiceModeBtnBg = makeButton(FlxG.width * 0.5 - 110, 375, 220, "VOICES: AUTO");
-		voiceModeBtnText = makeButtonLabel(voiceModeBtnBg, "VOICES: AUTO");
+		voiceModeBtnBg = makeButton(FlxG.width * 0.5 - 110, 375, 220, tr('midi_voices_auto'));
+		voiceModeBtnText = makeButtonLabel(voiceModeBtnBg, tr('midi_voices_auto'));
 
-		hintText = new FlxText(0, FlxG.height - 48, 0, "Enter: Open   Space: Stop   Esc: Back   Left-Right: Seek   V: Voice mode", 14);
-		hintText.setFormat(Paths.font('vcr.ttf'), 14, 0xFF666666, CENTER, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
+		// 采样率按钮：从存档恢复档位（找不到时默认 48000）
+		var savedRate = ClientPrefs.data.midiSampleRate;
+		sampleRateIndex = SAMPLE_RATES.indexOf(savedRate);
+		if (sampleRateIndex < 0)
+			sampleRateIndex = 2;
+		sampleRateBtnBg = makeButton(FlxG.width * 0.5 - 290, 375, 160, tr('midi_btn_rate'));
+		sampleRateBtnText = makeButtonLabel(sampleRateBtnBg, sampleRateLabel());
+
+		hintText = new FlxText(0, FlxG.height - 48, 0, tr('midi_hint'), 16);
+		hintText.setFormat(fontPath(), 16, 0xFF666666, CENTER, FlxTextBorderStyle.NONE);
 		hintText.screenCenter(X);
 		hintText.scrollFactor.set();
 		add(hintText);
@@ -150,7 +194,7 @@ class MidiPlayerState extends MusicBeatState
 	function makeButtonLabel(bg:FlxSprite, label:String):FlxText
 	{
 		var text = new FlxText(bg.x, bg.y + 11, Std.int(bg.width), label, 16);
-		text.setFormat(Paths.font('vcr.ttf'), 16, FlxColor.WHITE, CENTER, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
+		text.setFormat(fontPath(), 16, FlxColor.WHITE, CENTER, FlxTextBorderStyle.NONE);
 		text.scrollFactor.set();
 		add(text);
 		return text;
@@ -160,17 +204,24 @@ class MidiPlayerState extends MusicBeatState
 	{
 		super.update(elapsed);
 
-		// 进度条每帧插值，文本 10Hz 左右刷新即可，避免无谓的排版开销
+		// 实测 FPS（指数平滑），避免用 FlxG.framerate 那个设定值
+		if (elapsed > 0)
+		{
+			var instant = 1.0 / elapsed;
+			measuredFps = measuredFps <= 0 ? instant : measuredFps * 0.9 + instant * 0.1;
+		}
+
+		// 进度条与所有文本每帧刷新；数值直接读 stream 的实时状态，
+		// 不依赖 Note 事件回调，因此 NPS/Beat/耗时等能连续变化。
 		updateProgressVisual(elapsed);
-		if (++uiTick % 6 == 0)
-			updateTextUI();
+		updateTextUI();
 
 		if (player != null)
 		{
 			player.update();
 			if (player.finished && !lastFinished)
 			{
-				status = "Finished";
+				status = tr('midi_status_finished');
 				lastFinished = true;
 			}
 			if (++waveTick % 2 == 0)
@@ -222,6 +273,15 @@ class MidiPlayerState extends MusicBeatState
 			toggleVoiceMode();
 		}
 
+		#if desktop
+		if (FlxG.keys.justPressed.R || buttonHit(sampleRateBtnBg))
+		#else
+		if (buttonHit(sampleRateBtnBg))
+		#end
+		{
+			cycleSampleRate();
+		}
+
 		if (buttonHit(backBtnBg))
 			goBack();
 	}
@@ -231,7 +291,7 @@ class MidiPlayerState extends MusicBeatState
 		unlimitedVoices = !unlimitedVoices;
 		if (player != null)
 			player.unlimitedVoices = unlimitedVoices;
-		voiceModeBtnText.text = unlimitedVoices ? "VOICES: UNLIMITED" : "VOICES: AUTO";
+		voiceModeBtnText.text = unlimitedVoices ? tr('midi_voices_unlimited') : tr('midi_voices_auto');
 		updateTextUI();
 	}
 
@@ -257,11 +317,11 @@ class MidiPlayerState extends MusicBeatState
 			player.seek(ratio * player.duration);
 			displayProgress = player.progress;
 			lastFinished = false;
-			status = "Playing";
+			status = tr('midi_status_playing');
 		}
 		catch (e:Dynamic)
 		{
-			status = "Seek failed";
+			status = tr('midi_status_seek_failed');
 			trace('MIDI seek failed: $e');
 		}
 		updateTextUI();
@@ -277,11 +337,11 @@ class MidiPlayerState extends MusicBeatState
 			player.seek(player.position + seconds);
 			displayProgress = player.progress;
 			lastFinished = false;
-			status = "Playing";
+			status = tr('midi_status_playing');
 		}
 		catch (e:Dynamic)
 		{
-			status = "Seek failed";
+			status = tr('midi_status_seek_failed');
 			trace('MIDI seek failed: $e');
 		}
 		updateTextUI();
@@ -292,10 +352,13 @@ class MidiPlayerState extends MusicBeatState
 	{
 		if (player != null)
 		{
-			player.stop();
+			// dispose 而非 stop：cpp 下 worker 线程池必须被通知回收，否则反复打开
+			// MIDI 会累积僵尸线程，Android 上很快耗尽调度资源
+			player.dispose();
 			player = null;
 		}
-		status = "Choosing file...";
+		currentBytes = null;
+		status = tr('midi_status_choosing');
 		lastFinished = false;
 		updateTextUI();
 
@@ -304,11 +367,13 @@ class MidiPlayerState extends MusicBeatState
 			{
 				try
 				{
-					player = MidiStreamPlayer.fromBytes(bytes, 22050, name);
+					currentBytes = bytes;
+					currentName = name;
+					player = MidiStreamPlayer.fromBytes(bytes, currentSampleRate(), name);
 					player.unlimitedVoices = unlimitedVoices;
 					player.play();
 					displayProgress = 0;
-					status = "Playing";
+					status = tr('midi_status_playing');
 					lastFinished = false;
 				}
 				catch (e:Dynamic)
@@ -316,19 +381,19 @@ class MidiPlayerState extends MusicBeatState
 					var msg = Std.string(e);
 					if (msg.length > 64)
 						msg = msg.substr(0, 64);
-					status = "Load failed: " + msg;
+					status = tr('midi_status_load_failed', [msg]);
 					trace('MIDI load failed: $e');
 				}
 				updateTextUI();
 			},
 			function()
 			{
-				status = "Cancelled";
+				status = tr('midi_status_cancelled');
 				updateTextUI();
 			},
 			function()
 			{
-				status = "Read failed";
+				status = tr('midi_status_read_failed');
 				updateTextUI();
 			}
 		);
@@ -338,9 +403,10 @@ class MidiPlayerState extends MusicBeatState
 	{
 		if (player == null)
 			return;
-		player.stop();
+		player.dispose();
 		player = null;
-		status = "Stopped";
+		currentBytes = null;
+		status = tr('midi_status_stopped');
 		updateTextUI();
 		drawWave();
 	}
@@ -349,36 +415,157 @@ class MidiPlayerState extends MusicBeatState
 	{
 		if (player != null)
 		{
-			player.stop();
+			player.dispose();
 			player = null;
 		}
+		currentBytes = null;
 		// 恢复进播放器前停掉的主菜单音乐
 		if (FlxG.sound.music != null && !FlxG.sound.music.playing)
 			FlxG.sound.music.play();
 		FlxG.switchState(new MainMenuState());
 	}
 
+	inline function currentSampleRate():Int
+	{
+		return SAMPLE_RATES[sampleRateIndex];
+	}
+
+	function sampleRateLabel():String
+	{
+		return tr('midi_btn_rate') + ': ' + Std.int(currentSampleRate() / 1000) + 'k';
+	}
+
+	/** 切换采样率：保存设置；若已载入 MIDI 则用新采样率重建，并从原时间继续播放 */
+	function cycleSampleRate():Void
+	{
+		sampleRateIndex = (sampleRateIndex + 1) % SAMPLE_RATES.length;
+		var rate = currentSampleRate();
+		ClientPrefs.data.midiSampleRate = rate;
+		ClientPrefs.saveSettings();
+		sampleRateBtnText.text = sampleRateLabel();
+
+		if (currentBytes != null)
+		{
+			var savedPos = player != null ? player.position : 0;
+			var wasPlaying = player != null && player.playing;
+			if (player != null)
+			{
+				player.dispose();
+				player = null;
+			}
+			try
+			{
+				player = MidiStreamPlayer.fromBytes(currentBytes, rate, currentName);
+				player.unlimitedVoices = unlimitedVoices;
+				player.seek(savedPos);
+				if (wasPlaying)
+					player.play();
+				status = tr('midi_status_rate_changed');
+			}
+			catch (e:Dynamic)
+			{
+				status = tr('midi_status_load_failed', [Std.string(e).substr(0, 32)]);
+			}
+		}
+		else
+			status = tr('midi_status_rate_changed');
+		lastFinished = false;
+		updateTextUI();
+	}
+
+	/** unifont 下 CJK/全角字符占 2 个半角格，ASCII 占 1 格；按显示宽度补空格才能形成整齐的制表位 */
+	function displayWidth(s:String):Int
+	{
+		var w = 0;
+		for (i in 0...s.length)
+		{
+			var c = s.charCodeAt(i);
+			var wide = (c >= 0x1100 && c <= 0x115F)   // Hangul Jamo
+				|| (c >= 0x2E80 && c <= 0xA4CF)       // CJK 部件 / 统一汉字 / 注音
+				|| (c >= 0xAC00 && c <= 0xD7A3)       // Hangul 音节
+				|| (c >= 0xF900 && c <= 0xFAFF)       // CJK 兼容表意文字
+				|| (c >= 0xFE30 && c <= 0xFE6F)       // CJK 兼容形式
+				|| (c >= 0xFF00 && c <= 0xFF60)       // 全角 ASCII
+				|| (c >= 0xFFE0 && c <= 0xFFE6);      // 全角符号
+			w += wide ? 2 : 1;
+		}
+		return w;
+	}
+
+	/** 像 Word 制表位：把 label 补空格到固定 10 格，数值从同一列开始 */
+	function pad(label:String, value:String):String
+	{
+		var s = label;
+		var w = displayWidth(label);
+		while (w < 10)
+		{
+			s += ' ';
+			w++;
+		}
+		return s + value;
+	}
+
 	function updateTextUI():Void
 	{
-		statusText.text = 'Status: $status';
+		statusText.text = tr('midi_label_status') + status;
 		statusText.screenCenter(X);
-		fileText.text = player != null ? 'File: ' + player.fileName : 'File: -';
+		fileText.text = tr('midi_label_file') + (player != null ? player.fileName : tr('midi_file_none'));
 		fileText.screenCenter(X);
 
 		if (player != null)
 		{
 			var percent = Std.int(player.progress * 100);
 			timeText.text = '${formatTime(player.position)} / ${formatTime(player.duration)}  ($percent%)';
-			var limitLabel = unlimitedVoices ? 'UNLIMITED' : Std.string(player.voiceLimit);
-			infoText.text = 'Rate: ${player.sampleRate} Hz   Voices: ${player.activeVoices}/$limitLabel   Workers: ${player.workerCount}   Scope: ${MidiStream.SCOPE_SIZE}';
+			var limitLabel = unlimitedVoices ? tr('midi_value_unlimited') : Std.string(player.voiceLimit);
+
+			var beatInt = Std.int(player.beat);
+			var totalBeatInt = Std.int(player.totalBeats);
+
+			// 左侧：玩法 / 音符统计
+			leftInfoText.text = [
+				pad(tr('midi_col_nps'), Std.int(player.notesPerSecond) + ' ' + tr('midi_unit_s')),
+				pad(tr('midi_col_notes'), player.playedNotes + ' / ' + player.totalNotes),
+				pad(tr('midi_col_voices'), player.activeVoices + ' / ' + limitLabel),
+				pad(tr('midi_col_beat'), beatInt + ' / ' + totalBeatInt),
+				pad(tr('midi_col_bpm'), Std.string(Math.round(player.bpm))),
+				pad(tr('midi_col_rate'), player.sampleRate + ' Hz')
+			].join('\n');
+
+			// 右侧：线程 / 渲染 / 元数据
+			var par = player.renderCalls > 0 ? Std.int(player.parallelHits * 100 / player.renderCalls) : 0;
+			rightInfoText.text = [
+				pad(tr('midi_col_workers'), player.activeWorkers + ' / ' + player.workerCount),
+				pad(tr('midi_col_scope'), Std.string(MidiStream.SCOPE_SIZE)),
+				pad(tr('midi_col_render'), Math.round(player.lastRenderMs * 10) / 10 + ' / ' + Math.round(player.avgRenderMs * 10) / 10 + ' ' + tr('midi_unit_ms')),
+				pad(tr('midi_col_buffer'), player.bufferDepth + ' ' + tr('midi_unit_queued')),
+				pad(tr('midi_col_parallel'), par + '%'),
+				pad(tr('midi_col_peak_vox'), Std.string(player.peakVoices)),
+				pad(tr('midi_col_released'), Std.string(player.releasedVoices)),
+				pad(tr('midi_col_fmt_trk'), player.format + ' / ' + player.tracks),
+				pad(tr('midi_col_div_evt'), player.division + ' / ' + player.eventCount),
+				pad(tr('midi_col_fps'), Std.string(Std.int(measuredFps)))
+			].join('\n');
 		}
 		else
 		{
 			timeText.text = '00:00 / 00:00  (0%)';
-			infoText.text = 'Rate: 22050 Hz   Voices: 0';
+			leftInfoText.text = pad(tr('midi_col_nps'), '0 ' + tr('midi_unit_s')) + '\n'
+				+ pad(tr('midi_col_notes'), '0 / 0') + '\n'
+				+ pad(tr('midi_col_voices'), '0') + '\n'
+				+ pad(tr('midi_col_beat'), '0 / 0') + '\n'
+				+ pad(tr('midi_col_bpm'), '120') + '\n'
+				+ pad(tr('midi_col_rate'), '22050 Hz');
+			rightInfoText.text = pad(tr('midi_col_workers'), '0 / 0') + '\n'
+				+ pad(tr('midi_col_scope'), Std.string(MidiStream.SCOPE_SIZE)) + '\n'
+				+ pad(tr('midi_col_fps'), Std.string(Std.int(measuredFps)));
 		}
 		timeText.screenCenter(X);
-		infoText.screenCenter(X);
+		// 左右面板垂直居中。按已知行数算而非依赖 text.height，
+		// 因为 FlxText 的 autoHeight 在下一帧才重算，直接用 height 会慢一帧。
+		var leftLines = 6; // NPS/NOTES/VOICES/BEAT/BPM/RATE
+		var rightLines = (player != null) ? 10 : 3;
+		leftInfoText.y = (FlxG.height - leftLines * 20) * 0.5;
+		rightInfoText.y = (FlxG.height - rightLines * 20) * 0.5;
 	}
 
 	function updateProgressVisual(elapsed:Float):Void

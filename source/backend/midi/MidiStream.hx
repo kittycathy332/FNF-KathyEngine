@@ -26,6 +26,24 @@ class MidiStream
 	/** 当前活跃声部数（UI 状态显示用） */
 	public var activeVoices(get, never):Int;
 
+	// ---- 统计指标（UI 面板用）----
+	public var totalNotes(get, never):Int;          /**< MIDI 文件 NoteOn 总数 */
+	public var playedNotes(get, never):Int;         /**< 已经过的 NoteOn 数 */
+	public var notesPerSecond(get, never):Float;    /**< 最近 1 秒窗口的 NPS */
+	public var beat(get, never):Float;              /**< 当前 beat（四分音符为 1） */
+	public var totalBeats(get, never):Float;        /**< 全曲 beat 总数 */
+	public var bpm(get, never):Float;               /**< 当前 tempo 对应的 BPM */
+	public var peakVoices(get, never):Int;          /**< 活跃声部峰值 */
+	public var releasedVoices(get, never):Int;      /**< 累计回收声部数 */
+	public var lastRenderMs(get, never):Float;      /**< 最近一块渲染耗时 ms */
+	public var avgRenderMs(get, never):Float;       /**< 渲染耗时滑动平均 ms */
+	public var renderCalls(get, never):Int;         /**< 累计渲染块数 */
+	public var parallelHits(get, never):Int;        /**< 走并行路径的块数 */
+	public var format(get, never):Int;              /**< SMF format */
+	public var tracks(get, never):Int;              /**< 轨道数 */
+	public var division(get, never):Int;            /**< ticks per quarter */
+	public var eventCount(get, never):Int;          /**< 解析后事件总数 */
+
 	/** 最近 SCOPE_SIZE 个采样点的环形缓冲， oldest -> newest */
 	public var scopeLength:Int = 0;
 
@@ -48,21 +66,59 @@ class MidiStream
 	var eventIndex:Int = 0;
 	var lastEventSample:Int = 0;
 
+	// ---- 统计内部状态 ----
+	var songFormat:Int = 0;
+	var songTracks:Int = 0;
+	var songDivision:Int = 480;
+	var songEventCount:Int = 0;
+	var totalNoteCount:Int = 0;
+	var playedNoteCount:Int = 0;
+	var peakVoiceCount:Int = 0;
+	var releasedVoiceCount:Int = 0;
+	var renderCallCount:Int = 0;
+	var parallelHitCount:Int = 0;
+	var lastRenderTimeMs:Float = 0;
+	var avgRenderTimeMs:Float = 0;
+	var totalBeatsValue:Float = 0;
+	/** tempo 变化点：sample / beat / 每拍微秒数，用于求当前 BPM 与 beat */
+	var tempoPoints:Array<TempoPoint> = [];
+	/**
+	 * NPS 滑动窗口：记录 NoteOn 的采样位置（单调递增），noteHead 指向最近 1 秒窗口起点。
+	 * 不做固定容量截断——高 NPS 黑乐谱一秒内可能有上万音符，截断会让 NPS 虚低封顶。
+	 * 过期项用 head 惰性跳过，head 堆积过多时才 splice 压缩，内存保持有界。
+	 */
+	var noteTimes:Array<Int> = [];
+	var noteHead:Int = 0;
+	/** 当前 1 秒窗口内的音符数，由 advanceNoteWindow 增量维护，供每帧 O(1) 读取 */
+	var npsWindowCount:Int = 0;
+
 	var voices:Array<MidiVoice> = [];
+	/** (channel<<7|note) -> 当前活跃 voice，避免同音查找的 O(n) 全扫描 */
+	var activeByKey:Map<Int, MidiVoice> = new Map();
 	var programs:Array<Int> = [];
 	var volumes:Array<Float> = [];
 	var bends:Array<Float> = [];
 	var noiseSeed:Int = 0x1F123BB5;
 
 	#if cpp
-	/** 实际创建的 worker 数，按设备核心数决定（上限 16，读不到则 4） */
+	/**
+	 * 并行渲染的 worker 数，强制跟随系统逻辑核心数（由 detectCoreCount 读取）。
+	 * 线程仍是惰性创建的：普通 MIDI（低于 parallelMinVoices）不开线程、零开销；
+	 * 高声部黑乐谱才按核心数铺开，把 CPU 吃满。
+	 */
 	public var workerCount:Int = 4;
-	var jobs:Deque<MidiRenderJob>;
-	var workers:Array<Thread>;
-	var doneSem:Semaphore;
+
+	/** 当前实际存在的 worker 线程数（惰性创建，0 表示从未启用并行） */
+	public var activeWorkers(get, never):Int;
+
+	var jobs:Deque<MidiRenderJob> = null;
+	var workers:Array<Thread> = null;
+	var doneSem:Semaphore = null;
+	var exitSem:Semaphore = null;
+	var disposed:Bool = false;
 
 	/** 声部少于这个数时走顺序路径，避免线程派发开销让普通 MIDI 变卡顿 */
-	public var parallelMinVoices:Int = 64;
+	public var parallelMinVoices:Int = 128;
 	#end
 
 	public function new(song:MidiSong, ?sampleRate:Int = 22050)
@@ -77,20 +133,29 @@ class MidiStream
 		for (i in 0...SCOPE_SIZE)
 			scope.push(0.0);
 
+		songFormat = song.format;
+		songTracks = song.tracks;
+		songDivision = song.division > 0 ? song.division : 480;
+		songEventCount = song.events.length;
+
 		var tempo = 500000;
 		var lastTick = 0;
 		var timeSec = 0.0;
+		var beat = 0.0;
 		scheduled = [];
+		tempoPoints = [{sample: 0, beat: 0.0, micros: 500000}];
 
 		for (e in song.events)
 		{
 			if (e.tick > lastTick)
 			{
-				timeSec += (e.tick - lastTick) * (tempo / 1000000.0) / song.division;
+				var dBeat = (e.tick - lastTick) / songDivision;
+				timeSec += dBeat * (tempo / 1000000.0);
+				beat += dBeat;
 				lastTick = e.tick;
 			}
 			var sample = Std.int(timeSec * this.sampleRate);
-			scheduled.push({sample: sample, message: e.message});
+			scheduled.push({sample: sample, message: e.message, tick: e.tick, beat: beat});
 			if (sample > lastEventSample)
 				lastEventSample = sample;
 
@@ -98,11 +163,16 @@ class MidiStream
 			{
 				case Tempo(t):
 					tempo = t > 0 ? t : 500000;
+					tempoPoints.push({sample: sample, beat: beat, micros: tempo});
+				case NoteOn(_, _, v):
+					if (v > 0)
+						totalNoteCount++;
 				default:
 			}
 		}
 
 		durationSamples = lastEventSample + MidiSynth.RELEASE_SAMPLES;
+		totalBeatsValue = beat;
 
 		for (i in 0...16)
 		{
@@ -112,12 +182,10 @@ class MidiStream
 		}
 
 		#if cpp
-		jobs = new Deque<MidiRenderJob>();
-		doneSem = new Semaphore(0);
-		workers = [];
+		// 不再在构造时创建常驻 worker：绝大多数 MIDI 用不到并行，
+		// 白开最多 16 条线程既占栈内存又让 Android 调度器把任务分散到小核。
+		// 真正需要并行时由 ensureWorkers() 惰性创建。
 		workerCount = detectCoreCount();
-		for (i in 0...workerCount)
-			workers.push(Thread.create(workerLoop));
 		#end
 	}
 
@@ -153,8 +221,22 @@ class MidiStream
 
 		if (count <= 0)
 			return 4;
-		// 防止在 128 核机器上开过多线程反而拖慢
-		return Std.int(Math.max(1, Math.min(16, count)));
+		// 强制跟随系统逻辑核心数。实测 7384 声部：1→4→8→16 路耗时
+		// 34→12→9→5ms/chunk，32 路趋于饱和；封顶 64 仅防极端机器过度订阅。
+		return Std.int(Math.max(1, Math.min(64, count)));
+	}
+
+	/** 惰性创建 worker；只有渲染压力真的超过阈值时才调用。 */
+	function ensureWorkers():Void
+	{
+		if (workers != null || disposed)
+			return;
+		jobs = new Deque<MidiRenderJob>();
+		doneSem = new Semaphore(0);
+		exitSem = new Semaphore(0);
+		workers = [];
+		for (i in 0...workerCount)
+			workers.push(Thread.create(workerLoop));
 	}
 
 	function workerLoop():Void
@@ -164,14 +246,34 @@ class MidiStream
 			var job = jobs.pop(true);
 			if (job == null) // dispose() 发的哨兵
 				break;
-			renderRange(job);
+			renderVoicesInto(job);
 			doneSem.release();
 		}
+		if (exitSem != null)
+			exitSem.release();
 	}
 
-	function renderRange(job:MidiRenderJob):Void
+	/** 按声部分块渲染：该 worker 负责 voices 的一个子集，写自己的局部 buffer，避免共享写冲突。 */
+	function renderVoicesInto(job:MidiRenderJob):Void
 	{
-		renderRangeInto(job.start, job.end, job.out, job.base);
+		var list = job.voices;
+		var out = job.out;
+		var n = job.sampleCount;
+		var start = job.start;
+		var sr = job.sampleRate;
+		var seed = job.noiseSeed;
+		for (i in 0...n)
+		{
+			var sample = start + i;
+			var sum = 0.0;
+			for (v in list)
+			{
+				if (!v.active)
+					continue;
+				sum += MidiSynth.voiceSample(v, sample, sr, seed);
+			}
+			out[i] = sum;
+		}
 	}
 	#end
 
@@ -194,17 +296,101 @@ class MidiStream
 	#if cpp
 	public function dispose():Void
 	{
+		if (disposed)
+			return;
+		disposed = true;
 		if (workers == null)
 			return;
-		for (i in 0...workers.length)
+
+		var n = workers.length;
+		for (i in 0...n)
 			jobs.add(null);
+		// 等待每条 worker 真正退出，避免线程在 player 销毁后继续访问已释放的对象
+		if (exitSem != null)
+			for (i in 0...n)
+				exitSem.acquire();
 		workers = null;
+		exitSem = null;
+		doneSem = null;
+		jobs = null;
+	}
+
+	inline function get_activeWorkers():Int
+	{
+		return workers == null ? 0 : workers.length;
 	}
 	#end
 
 	inline function get_activeVoices():Int
 	{
 		return voices.length;
+	}
+
+	function get_totalNotes():Int { return totalNoteCount; }
+	function get_playedNotes():Int { return playedNoteCount; }
+	function get_peakVoices():Int { return peakVoiceCount; }
+	function get_releasedVoices():Int { return releasedVoiceCount; }
+	function get_lastRenderMs():Float { return lastRenderTimeMs; }
+	function get_avgRenderMs():Float { return avgRenderTimeMs; }
+	function get_renderCalls():Int { return renderCallCount; }
+	function get_parallelHits():Int { return parallelHitCount; }
+	function get_format():Int { return songFormat; }
+	function get_tracks():Int { return songTracks; }
+	function get_division():Int { return songDivision; }
+	function get_eventCount():Int { return songEventCount; }
+	function get_totalBeats():Float { return totalBeatsValue; }
+
+	inline function get_notesPerSecond():Float
+	{
+		return npsWindowCount; // O(1)，由 advanceNoteWindow 每块维护
+	}
+
+	/** 推进 NPS 窗口：丢弃滑出最近 1 秒的音符，增量维护计数，定期压缩数组 */
+	function advanceNoteWindow():Void
+	{
+		var lo = position - sampleRate;
+		while (noteHead < noteTimes.length && noteTimes[noteHead] < lo)
+		{
+			noteHead++;
+			npsWindowCount--;
+		}
+		// head 堆积超过 2048 或已到末尾时压缩，均摊开销、内存有界
+		if (noteHead > 2048 || (noteHead > 0 && noteHead == noteTimes.length))
+		{
+			noteTimes.splice(0, noteHead);
+			noteHead = 0;
+		}
+		if (npsWindowCount < 0)
+			npsWindowCount = 0;
+	}
+
+	/** 找到当前采样点所在的 tempo 区间（返回区间起点） */
+	function currentTempoPoint():TempoPoint
+	{
+		var p = tempoPoints[0];
+		for (tp in tempoPoints)
+		{
+			if (tp.sample <= position)
+				p = tp;
+			else
+				break;
+		}
+		return p;
+	}
+
+	function get_bpm():Float
+	{
+		var p = currentTempoPoint();
+		return p != null && p.micros > 0 ? 60000000.0 / p.micros : 120.0;
+	}
+
+	function get_beat():Float
+	{
+		var p = currentTempoPoint();
+		if (p == null)
+			return 0;
+		var secs = (position - p.sample) / sampleRate;
+		return p.beat + secs * (1000000.0 / p.micros);
 	}
 
 	/** 跳转到指定采样点（用于进度条拖动/时间调整）。 */
@@ -217,6 +403,11 @@ class MidiStream
 
 		position = sample;
 		voices = [];
+		activeByKey = new Map();
+		playedNoteCount = 0;
+		noteTimes = [];
+		noteHead = 0;
+		npsWindowCount = 0;
 
 		for (i in 0...16)
 		{
@@ -240,6 +431,9 @@ class MidiStream
 						volumes[channel] = value / 127.0;
 				case PitchBend(channel, value):
 					bends[channel] = Math.pow(2, (value / 8192.0) * 2.0 / 12.0);
+				case NoteOn(_, _, v):
+					if (v > 0)
+						playedNoteCount++;
 				default:
 			}
 			eventIndex++;
@@ -282,7 +476,19 @@ class MidiStream
 		while (eventIndex < scheduled.length && scheduled[eventIndex].sample < end)
 		{
 			var ev = scheduled[eventIndex];
-			MidiSynth.applyMessage(ev.message, ev.sample, voices, programs, volumes, bends);
+			MidiSynth.applyMessage(ev.message, ev.sample, voices, programs, volumes, bends, activeByKey);
+			switch (ev.message)
+			{
+				case NoteOn(_, _, v):
+					if (v > 0)
+					{
+						playedNoteCount++;
+						npsWindowCount++;
+						// 记录 NoteOn 采样位置用于 NPS 滑窗（不截断，由 advanceNoteWindow 淘汰过期项）
+						noteTimes.push(ev.sample);
+					}
+				default:
+			}
 			eventIndex++;
 		}
 		if (voices.length > voiceLimit)
@@ -293,21 +499,43 @@ class MidiStream
 			mix.push(0.0);
 
 		#if cpp
-		if (workers != null && voices.length >= parallelMinVoices)
+		if (!disposed && voices.length >= parallelMinVoices)
 		{
-			var perChunk = Std.int(Math.ceil(sampleCount / workerCount));
-			var from = start;
-			var expected = 0;
-			while (from < end && expected < workerCount)
+			ensureWorkers();
+			if (workers != null)
 			{
-				var to = Std.int(Math.min(end, from + perChunk));
-				jobs.add(new MidiRenderJob(from, to, start, mix));
-				from = to;
-				expected++;
+				// 按声部分块（而非按采样分块）：每个 worker 拿一个 voice 子集，
+				// 渲染全部 sampleCount 个采样到自己的局部 buffer。
+				// 旧方案按采样分块时，32 线程每块仅 64 采样，同步开销吃掉并行收益。
+				var n = workers.length;
+				var vcount = voices.length;
+				var perVoice = Std.int(Math.ceil(vcount / n));
+				var partials:Array<Array<Float>> = [];
+				var expected = 0;
+				var vfrom = 0;
+				while (vfrom < vcount && expected < n)
+				{
+					var vto = Std.int(Math.min(vcount, vfrom + perVoice));
+					var subset = voices.slice(vfrom, vto);
+					var partial = new Array<Float>();
+					for (i in 0...sampleCount)
+						partial.push(0.0);
+					partials.push(partial);
+					jobs.add(new MidiRenderJob(start, sampleCount, sampleRate, noiseSeed, subset, partial));
+					vfrom = vto;
+					expected++;
+				}
+				// Semaphore 阻塞等待所有 worker 完成
+				for (i in 0...expected)
+					doneSem.acquire();
+				// 合并各 worker 的局部 buffer 到 mix
+				for (p in partials)
+					for (i in 0...sampleCount)
+						mix[i] += p[i];
+				parallelHitCount++;
 			}
-			// Semaphore 阻塞等待，避免轮询 sleep 带来的抖动
-			for (i in 0...expected)
-				doneSem.acquire();
+			else
+				renderRangeInto(start, end, mix, start);
 		}
 		else
 			renderRangeInto(start, end, mix, start);
@@ -323,12 +551,22 @@ class MidiStream
 		for (v in voices)
 		{
 			if (!v.active)
+			{
+				// 同步清理活跃索引：仅当 map 仍指向这个 voice 时才删，
+				// 避免同音后来又 NoteOn 时误删新 voice
+				var key = MidiSynth.voiceKey(v.channel, v.note);
+				if (activeByKey.get(key) == v)
+					activeByKey.remove(key);
+				releasedVoiceCount++;
 				continue;
+			}
 			voices[write] = v;
 			write++;
 		}
 		if (write < voices.length)
 			voices.splice(write, voices.length - write);
+		if (voices.length > peakVoiceCount)
+			peakVoiceCount = voices.length;
 
 		var gain = 0.32 / (1 + voices.length * 0.02);
 		for (i in 0...sampleCount)
@@ -352,10 +590,17 @@ class MidiStream
 			out.set(offset + 1, (pcm >> 8) & 0xFF);
 		}
 
+		var cost = haxe.Timer.stamp() - renderStart;
+		lastRenderTimeMs = cost * 1000;
+		renderCallCount++;
+		if (renderCallCount == 1)
+			avgRenderTimeMs = lastRenderTimeMs;
+		else
+			avgRenderTimeMs = avgRenderTimeMs * 0.9 + lastRenderTimeMs * 0.1;
+
 		if (adaptiveVoices)
 		{
 			var budget = sampleCount / sampleRate;
-			var cost = haxe.Timer.stamp() - renderStart;
 			if (cost > budget * 0.8)
 				voiceLimit = Std.int(Math.max(96, voiceLimit * 0.75));
 			else if (cost < budget * 0.4)
@@ -363,6 +608,7 @@ class MidiStream
 		}
 
 		position = end;
+		advanceNoteWindow();
 		if (eventIndex >= scheduled.length && voices.length == 0 && position >= durationSamples)
 			finished = true;
 
@@ -370,18 +616,30 @@ class MidiStream
 	}
 }
 
+/** tempo map 的一个变化点 */
+private typedef TempoPoint =
+{
+	var sample:Int;
+	var beat:Float;
+	var micros:Int;
+}
+
 class MidiRenderJob
 {
 	public var start:Int;
-	public var end:Int;
-	public var base:Int;
+	public var sampleCount:Int;
+	public var sampleRate:Int;
+	public var noiseSeed:Int;
+	public var voices:Array<MidiVoice>;
 	public var out:Array<Float>;
 
-	public function new(start:Int, end:Int, base:Int, out:Array<Float>)
+	public function new(start:Int, sampleCount:Int, sampleRate:Int, noiseSeed:Int, voices:Array<MidiVoice>, out:Array<Float>)
 	{
 		this.start = start;
-		this.end = end;
-		this.base = base;
+		this.sampleCount = sampleCount;
+		this.sampleRate = sampleRate;
+		this.noiseSeed = noiseSeed;
+		this.voices = voices;
 		this.out = out;
 	}
 }

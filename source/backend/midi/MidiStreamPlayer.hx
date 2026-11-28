@@ -1,6 +1,7 @@
 package backend.midi;
 
 import haxe.io.Bytes;
+import flixel.FlxG;
 
 #if lime_openal
 import lime.media.openal.AL;
@@ -10,12 +11,14 @@ import lime.media.openal.ALContext;
 import lime.media.openal.ALSource;
 import lime.utils.UInt8Array;
 import sys.thread.Mutex;
+import sys.thread.Semaphore;
 import sys.thread.Thread;
 #end
 
 #if (js && html5)
 import js.html.audio.AudioBufferSourceNode;
 import js.html.audio.AudioContext;
+import js.html.audio.GainNode;
 #end
 
 #if !(lime_openal || (js && html5))
@@ -50,6 +53,27 @@ class MidiStreamPlayer
 	public var voiceLimit(get, never):Int;
 	public var unlimitedVoices(get, set):Bool;
 	public var workerCount(get, never):Int;
+	public var activeWorkers(get, never):Int;
+
+	// ---- 转发自 stream 的统计指标（UI 面板用）----
+	public var totalNotes(get, never):Int;
+	public var playedNotes(get, never):Int;
+	public var notesPerSecond(get, never):Float;
+	public var beat(get, never):Float;
+	public var totalBeats(get, never):Float;
+	public var bpm(get, never):Float;
+	public var peakVoices(get, never):Int;
+	public var releasedVoices(get, never):Int;
+	public var lastRenderMs(get, never):Float;
+	public var avgRenderMs(get, never):Float;
+	public var renderCalls(get, never):Int;
+	public var parallelHits(get, never):Int;
+	public var format(get, never):Int;
+	public var tracks(get, never):Int;
+	public var division(get, never):Int;
+	public var eventCount(get, never):Int;
+	/** OpenAL 当前已排队的缓冲数（音频线程更新） */
+	public var bufferDepth(get, never):Int;
 
 	var song:MidiSong;
 
@@ -60,12 +84,22 @@ class MidiStreamPlayer
 	var audioThread:Thread = null;
 	var controlLock = new Mutex();
 	var stopRequested:Bool = false;
+	var audioThreadExited:Semaphore = null;
+	var audioThreadRunning:Bool = false;
+	/** 已排队缓冲数；音频线程写、UI 读，单 Int 读写在 cpp 下原子 */
+	var queuedBuffers:Int = 0;
+	/** 目标增益，主线程每帧写入，音频线程在 pump 中应用到 source（避免主线程碰 AL 对象） */
+	var targetGain:Float = 1.0;
+	/** 已应用的增益，避免每帧重复调 AL 设置 */
+	var appliedGain:Float = -1.0;
 	#end
 
 	#if (js && html5)
 	var audioCtx:AudioContext = null;
 	var nextTime:Float = 0;
 	var scheduled:Array<{node:AudioBufferSourceNode, end:Float}> = [];
+	/** 全局增益节点：所有 chunk 连到这里，音量变化只需改它的 gain.value */
+	var masterGain:GainNode = null;
 	#end
 
 	#if !(lime_openal || (js && html5))
@@ -144,6 +178,43 @@ class MidiStreamPlayer
 		#end
 	}
 
+	inline function get_activeWorkers():Int
+	{
+		#if cpp
+		return stream.activeWorkers;
+		#else
+		return 0;
+		#end
+	}
+
+	inline function get_totalNotes():Int { return stream.totalNotes; }
+	inline function get_playedNotes():Int { return stream.playedNotes; }
+	inline function get_notesPerSecond():Float { return stream.notesPerSecond; }
+	inline function get_beat():Float { return stream.beat; }
+	inline function get_totalBeats():Float { return stream.totalBeats; }
+	inline function get_bpm():Float { return stream.bpm; }
+	inline function get_peakVoices():Int { return stream.peakVoices; }
+	inline function get_releasedVoices():Int { return stream.releasedVoices; }
+	inline function get_lastRenderMs():Float { return stream.lastRenderMs; }
+	inline function get_avgRenderMs():Float { return stream.avgRenderMs; }
+	inline function get_renderCalls():Int { return stream.renderCalls; }
+	inline function get_parallelHits():Int { return stream.parallelHits; }
+	inline function get_format():Int { return stream.format; }
+	inline function get_tracks():Int { return stream.tracks; }
+	inline function get_division():Int { return stream.division; }
+	inline function get_eventCount():Int { return stream.eventCount; }
+
+	inline function get_bufferDepth():Int
+	{
+		#if lime_openal
+		return queuedBuffers;
+		#elseif (js && html5)
+		return scheduled.length;
+		#else
+		return 0;
+		#end
+	}
+
 	public function play():Void
 	{
 		if (playing)
@@ -159,6 +230,7 @@ class MidiStreamPlayer
 			fallbackSound = Sound.fromAudioBuffer(AudioBuffer.fromBytes(wav));
 		}
 		channel = fallbackSound.play(fallbackStartMs);
+		channel.volume = FlxG.sound.volume * FlxG.sound.music.volume;
 		playing = true;
 		#end
 	}
@@ -188,24 +260,44 @@ class MidiStreamPlayer
 	{
 		if (!playing)
 			return;
-		// OpenAL 分支不需要主线程 pump：音频线程自己补 buffer
-		#if (js && html5)
+
+		// 跟随游戏音量：总音量 × 音乐音量（MIDI 属于音乐）
+		var g = FlxG.sound.volume * FlxG.sound.music.volume;
+		if (g < 0) g = 0;
+		else if (g > 1) g = 1;
+
+		#if lime_openal
+		// 只写目标值，真正应用交给音频线程（context 归属在该线程）
+		targetGain = g;
+		#elseif (js && html5)
+		if (masterGain != null)
+			masterGain.gain.value = g;
 		pumpWebAudio();
+		#else
+		if (channel != null)
+			channel.volume = g;
 		#end
 	}
 
 	public function stop():Void
 	{
 		#if lime_openal
-		if (audioThread != null)
-		{
-			controlLock.acquire();
-			stopRequested = true;
-			controlLock.release();
-			// 等音频线程退出（它每 10ms 检查一次标志），再回收 AL 对象
-			Sys.sleep(0.03);
-			audioThread = null;
-		}
+		// 先请求停止，再用信号量等音频线程真正退出。
+		// 不能用固定 sleep：音频线程可能正在 renderChunk（尤其是并行路径）中，
+		// 30ms 不够它检查到标志，主线程就删除 AL 对象 → use-after-free。
+		controlLock.acquire();
+		var sem = audioThreadExited;
+		var hadThread = audioThread != null;
+		stopRequested = true;
+		controlLock.release();
+
+		if (hadThread && sem != null)
+			sem.acquire(); // 音频线程退出前 release，确保它不再触碰 source/buffers
+
+		audioThread = null;
+		audioThreadExited = null;
+		audioThreadRunning = false;
+
 		// 只操作 source/buffer，绝不销毁 context 或 device
 		var mainContext:ALContext = ALC.getCurrentContext();
 		if (alContext != null)
@@ -257,6 +349,13 @@ class MidiStreamPlayer
 			throw "MIDI: 无法创建 OpenAL source";
 		source = sources[0];
 
+		// 初始增益设为当前游戏音量，避免首帧响度不对
+		targetGain = FlxG.sound.volume * FlxG.sound.music.volume;
+		if (targetGain < 0) targetGain = 0;
+		else if (targetGain > 1) targetGain = 1;
+		AL.sourcef(source, AL.GAIN, targetGain);
+		appliedGain = targetGain;
+
 		buffers = AL.genBuffers(BUFFER_COUNT);
 		if (buffers == null || buffers.length == 0)
 			throw "MIDI: 无法创建 OpenAL buffer";
@@ -280,6 +379,8 @@ class MidiStreamPlayer
 		// 音频上下文是线程局部的，把全局 context 交给音频线程绑定
 		controlLock.acquire();
 		stopRequested = false;
+		audioThreadRunning = true;
+		audioThreadExited = new Semaphore(0);
 		controlLock.release();
 		audioThread = Thread.create(function() audioThreadLoop(alContext));
 	}
@@ -303,6 +404,13 @@ class MidiStreamPlayer
 
 		if (ctx != null)
 			ALC.makeContextCurrent(null);
+
+		// 通知主线程：本线程已彻底退出，可以安全回收 AL 对象
+		controlLock.acquire();
+		audioThreadRunning = false;
+		controlLock.release();
+		if (audioThreadExited != null)
+			audioThreadExited.release();
 	}
 
 	function fillBuffer(buffer:ALBuffer):Bool
@@ -322,6 +430,13 @@ class MidiStreamPlayer
 	{
 		if (source == null)
 			return;
+		// 应用主线程写入的目标音量（gain 属于该 source，context 已在本线程绑定）
+		if (Math.abs(targetGain - appliedGain) > 0.001)
+		{
+			AL.sourcef(source, AL.GAIN, targetGain);
+			appliedGain = targetGain;
+		}
+		queuedBuffers = cast AL.getSourcei(source, AL.BUFFERS_QUEUED);
 		var processed:Int = cast AL.getSourcei(source, AL.BUFFERS_PROCESSED);
 		while (processed > 0)
 		{
@@ -341,7 +456,20 @@ class MidiStreamPlayer
 		if (state == AL.STOPPED)
 		{
 			if (stream.finished)
-				stop();
+			{
+				// 音频线程内部不能调用 stop()：stop() 会等 audioThreadExited，
+				// 而那个信号量要等本线程退出才 release → 自我死锁。
+				// 就地回收（当前线程已绑定 ctx），再置停止标志让循环退出。
+				AL.sourceStop(source);
+				AL.deleteSources([source]);
+				source = null;
+				AL.deleteBuffers(buffers);
+				buffers = null;
+				playing = false;
+				controlLock.acquire();
+				stopRequested = true;
+				controlLock.release();
+			}
 			else
 				AL.sourcePlay(source);
 		}
@@ -353,6 +481,12 @@ class MidiStreamPlayer
 	{
 		if (audioCtx == null)
 			audioCtx = new AudioContext();
+		if (masterGain == null)
+		{
+			masterGain = audioCtx.createGain();
+			masterGain.connect(audioCtx.destination);
+		}
+		masterGain.gain.value = FlxG.sound.volume * FlxG.sound.music.volume;
 		nextTime = audioCtx.currentTime + 0.08;
 		playing = true;
 		pumpWebAudio();
@@ -385,7 +519,7 @@ class MidiStreamPlayer
 
 			var node = audioCtx.createBufferSource();
 			node.buffer = buffer;
-			node.connect(audioCtx.destination);
+			node.connect(masterGain != null ? masterGain : audioCtx.destination);
 			node.start(nextTime);
 			var chunkEnd = nextTime + CHUNK_SAMPLES / sampleRate;
 			scheduled.push({node: node, end: chunkEnd});

@@ -55,18 +55,23 @@ class MidiSynth
 		var tempo = 500000; // 默认 120 BPM
 		var lastTick = 0;
 		var timeSec = 0.0;
+		var beat = 0.0;
 		var scheduled:Array<MidiScheduledEvent> = [];
 
 		for (e in song.events)
 		{
 			if (e.tick > lastTick)
 			{
-				timeSec += (e.tick - lastTick) * (tempo / 1000000.0) / song.division;
+				var dBeat = (e.tick - lastTick) / song.division;
+				timeSec += dBeat * (tempo / 1000000.0);
+				beat += dBeat;
 				lastTick = e.tick;
 			}
 			scheduled.push({
 				sample: Std.int(timeSec * sampleRate),
-				message: e.message
+				message: e.message,
+				tick: e.tick,
+				beat: beat
 			});
 			switch (e.message)
 			{
@@ -147,7 +152,18 @@ class MidiSynth
 		return out;
 	}
 
-	public static function applyMessage(msg:MidiMessage, sample:Int, voices:Array<MidiVoice>, programs:Array<Int>, volumes:Array<Float>, bends:Array<Float>):Void
+	public static inline function voiceKey(channel:Int, note:Int):Int
+	{
+		return (channel << 7) | note;
+	}
+
+	/**
+	 * 应用一条 MIDI 消息。
+	 * @param activeByKey 可选的 (channel<<7|note) -> MidiVoice 索引，用于把同音查找
+	 *                    从 O(n) 降到 O(1)。高声部黑乐谱下这是关键优化；不传时
+	 *                    退化为全数组扫描（保持离线 render 调用兼容）。
+	 */
+	public static function applyMessage(msg:MidiMessage, sample:Int, voices:Array<MidiVoice>, programs:Array<Int>, volumes:Array<Float>, bends:Array<Float>, ?activeByKey:Map<Int, MidiVoice>):Void
 	{
 		switch (msg)
 		{
@@ -156,32 +172,46 @@ class MidiSynth
 					return;
 
 				// 同通道同音先放掉旧 voice，防止 sustain 叠音
-				for (v in voices)
-					if (v.active && v.channel == channel && v.note == note && v.releaseStart < 0)
-						v.releaseStart = sample;
+				var key = voiceKey(channel, note);
+				if (activeByKey != null)
+				{
+					var old = activeByKey.get(key);
+					if (old != null && old.active && old.releaseStart < 0)
+						old.releaseStart = sample;
+				}
+				else
+				{
+					for (v in voices)
+						if (v.active && v.channel == channel && v.note == note && v.releaseStart < 0)
+							v.releaseStart = sample;
+				}
 
 				var program = channel == 9 ? 0 : programs[channel];
 				var freq = 440.0 * Math.pow(2, (note - 69) / 12.0) * bends[channel];
-				voices.push({
-					active: true,
-					channel: channel,
-					note: note,
-					program: program,
-					freq: freq,
-					baseFreq: freq,
-					// MIDI velocity 听感近似指数，1.6 次幂让弱音真正更轻
-					velocity: Math.pow(velocity / 127.0, 1.6),
-					volume: volumes[channel],
-					start: sample,
-					releaseStart: -1,
-					phase: 0.0,
-					drum: channel == 9
-				});
+				// MIDI velocity 听感近似指数，1.6 次幂让弱音真正更轻
+				var voice = new MidiVoice(channel, note, program, freq,
+					Math.pow(velocity / 127.0, 1.6), volumes[channel], sample, channel == 9);
+				voices.push(voice);
+				if (activeByKey != null)
+					activeByKey.set(key, voice);
 
 			case NoteOff(channel, note, _):
-				for (v in voices)
-					if (v.active && v.channel == channel && v.note == note && v.releaseStart < 0)
-						v.releaseStart = sample;
+				var key = voiceKey(channel, note);
+				if (activeByKey != null)
+				{
+					var old = activeByKey.get(key);
+					if (old != null && old.active && old.releaseStart < 0)
+					{
+						old.releaseStart = sample;
+						activeByKey.remove(key);
+					}
+				}
+				else
+				{
+					for (v in voices)
+						if (v.active && v.channel == channel && v.note == note && v.releaseStart < 0)
+							v.releaseStart = sample;
+				}
 
 			case ProgramChange(channel, program):
 				programs[channel] = program;
@@ -192,10 +222,25 @@ class MidiSynth
 
 			case PitchBend(channel, value):
 				// ±2 半音
-				bends[channel] = Math.pow(2, (value / 8192.0) * 2.0 / 12.0);
-				for (v in voices)
-					if (v.active && v.channel == channel)
-						v.freq = v.baseFreq * bends[channel];
+				var bend = Math.pow(2, (value / 8192.0) * 2.0 / 12.0);
+				bends[channel] = bend;
+				// 只有仍在弯音影响窗口内的声部需要更新。用本地活跃索引按 channel 记录，
+				// 避免每 bend 事件扫描全部声部；无索引时退化为全扫描。
+				if (activeByKey != null)
+				{
+					for (k in activeByKey.keys())
+					{
+						var v = activeByKey.get(k);
+						if (v != null && v.active && v.channel == channel)
+							v.freq = v.baseFreq * bend;
+					}
+				}
+				else
+				{
+					for (v in voices)
+						if (v.active && v.channel == channel)
+							v.freq = v.baseFreq * bend;
+				}
 
 			case Tempo(_) | TimeSignature(_, _) | EndOfTrack:
 				// 时间信息已在预处理阶段处理
