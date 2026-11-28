@@ -49,6 +49,31 @@ class MidiStream
 	/** 最近 SCOPE_SIZE 个采样点的环形缓冲， oldest -> newest */
 	public var scopeLength:Int = 0;
 
+	/**
+	 *  频谱可视化用的环形缓冲：最近 ANALYSIS_SIZE 个采样点（单声道混合）。
+	 *  示波器只留 512 点，做 FFT 分辨率太低（22050Hz 下只有 43Hz/格），
+	 *  所以另外留一段更长的窗口，只给柱状可视化用。
+	 */
+	public static inline var ANALYSIS_SIZE:Int = 2048;
+
+	/** 分析缓冲里已经填入的采样点数（不足 ANALYSIS_SIZE 时前面补 0） */
+	public var analysisFilled:Int = 0;
+
+	var analysisBuf:Array<Float>;
+	var analysisCursor:Int = 0;
+
+	/** 把最近 len 个采样点按时间顺序复制到 dst（不足部分为 0） */
+	public function copyLatest(dst:Array<Float>, len:Int):Void
+	{
+		if (len > ANALYSIS_SIZE)
+			len = ANALYSIS_SIZE;
+		var start = analysisCursor - len;
+		while (start < 0)
+			start += ANALYSIS_SIZE;
+		for (i in 0...len)
+			dst[i] = analysisBuf[(start + i) % ANALYSIS_SIZE];
+	}
+
 	var scope:Array<Float>;
 	var scopeCursor:Int = 0;
 
@@ -288,6 +313,9 @@ class MidiStream
 		scope = new Array<Float>();
 		for (i in 0...SCOPE_SIZE)
 			scope.push(0.0);
+		analysisBuf = new Array<Float>();
+		for (i in 0...ANALYSIS_SIZE)
+			analysisBuf.push(0.0);
 		for (i in 0...16)
 		{
 			programs.push(0);
@@ -796,6 +824,11 @@ class MidiStream
 			scopeCursor = (scopeCursor + 1) % SCOPE_SIZE;
 			if (scopeLength < SCOPE_SIZE)
 				scopeLength++;
+
+			analysisBuf[analysisCursor] = (l + r) * 0.5;
+			analysisCursor = (analysisCursor + 1) % ANALYSIS_SIZE;
+			if (analysisFilled < ANALYSIS_SIZE)
+				analysisFilled++;
 
 			var pl = Std.int(l * 32767);
 			if (pl < 0)

@@ -43,6 +43,8 @@ class MidiStreamPlayer
 
 	public var stream:MidiStream;
 	public var playing:Bool = false;
+	/** 暂停位置（秒）；-1 表示不在暂停状态 */
+	var pausedAt:Float = -1;
 	public var sampleRate:Int;
 	public var fileName:String = "untitled.mid";
 
@@ -342,6 +344,43 @@ class MidiStreamPlayer
 			play();
 	}
 
+	/** 是否处于暂停状态 */
+	public var paused(get, never):Bool;
+
+	inline function get_paused():Bool
+	{
+		return pausedAt >= 0;
+	}
+
+	/**
+	 *  暂停：直接停掉音频输出，记住当前位置。
+	 *
+	 *  和拖动进度条走同一条路径（停止 + 重新定位），三种后端行为一致；
+	 *  恢复时声部会从该位置重建，停顿时正在衰减的音符不会带着尾巴继续。
+	 */
+	public function pause():Void
+	{
+		if (!playing)
+			return;
+		var at = position;
+		stop();
+		pausedAt = at;
+	}
+
+	/** 从暂停位置继续 */
+	public function resume():Void
+	{
+		if (pausedAt < 0)
+			return;
+		var at = pausedAt;
+		pausedAt = -1;
+		stream.seek(Std.int(at * sampleRate));
+		#if !(lime_openal || (js && html5))
+		fallbackStartMs = at * 1000;
+		#end
+		play();
+	}
+
 	public function dispose():Void
 	{
 		stop();
@@ -427,6 +466,7 @@ class MidiStreamPlayer
 		}
 		#end
 		playing = false;
+		pausedAt = -1;
 	}
 
 	#if lime_openal

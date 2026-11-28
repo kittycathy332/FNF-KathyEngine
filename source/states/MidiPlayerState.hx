@@ -8,6 +8,7 @@ import backend.midi.MidiFilePicker;
 import backend.midi.MidiStream;
 import backend.midi.MidiStreamPlayer;
 import backend.midi.MidiSynth;
+import backend.midi.Spectrum;
 import backend.soundfont.Sf2Bank;
 import backend.soundfont.Sf2Reader;
 import flixel.FlxSprite;
@@ -64,26 +65,46 @@ class MidiPlayerState extends MusicBeatState
 	var progressFill:FlxSprite;
 	var progressHead:FlxSprite;
 	var displayProgress:Float = 0;
+	/** 正在拖动进度条：拖动期间音频照常播放，松手才真正跳转 */
+	var dragging:Bool = false;
+	/** 拖动到的目标比例 0..1 */
+	var dragProgress:Float = 0;
 	var measuredFps:Float = 0;
 
 	var waveSprite:FlxSprite;
 	var waveBitmap:BitmapData;
 	var waveTick:Int = 0;
 
-	var openBtnBg:FlxSprite;
-	var openBtnText:FlxText;
-	var stopBtnBg:FlxSprite;
-	var stopBtnText:FlxText;
-	var backBtnBg:FlxSprite;
-	var backBtnText:FlxText;
-	var voiceModeBtnBg:FlxSprite;
-	var voiceModeBtnText:FlxText;
-	var sampleRateBtnBg:FlxSprite;
-	var sampleRateBtnText:FlxText;
-	var gainBtnBg:FlxSprite;
-	var gainBtnText:FlxText;
-	var bankBtnBg:FlxSprite;
-	var bankBtnText:FlxText;
+	// ---- 可视化 ----
+	/** 柱状图段数（对数分频，约 40Hz~16kHz） */
+	static inline var BAR_COUNT:Int = 24;
+	/** 柱子最高能长到的高度（像素），从屏幕底边往上 */
+	static inline var BAR_MAX_H:Float = 360;
+	/** 频谱刷新间隔（秒） */
+	static inline var SPECTRUM_INTERVAL:Float = 0.05;
+
+	var bars:Array<FlxSprite> = [];
+	var barTargets:Array<Float> = [];
+	var fftSamples:Array<Float> = [];
+	var spectrumTimer:Float = 0;
+	/** false = 波形，true = 柱状 */
+	var barMode:Bool = false;
+
+	// 按钮：两行等宽网格，第一行播放控制，第二行设置
+	static inline var BTN_W:Int = 176;
+	static inline var BTN_H:Int = 42;
+	static inline var BTN_GAP:Int = 16;
+	static inline var BTN_ROW1_Y:Float = 492;
+
+	var openBtn:MidiButton;
+	var pauseBtn:MidiButton;
+	var stopBtn:MidiButton;
+	var backBtn:MidiButton;
+	var voiceModeBtn:MidiButton;
+	var sampleRateBtn:MidiButton;
+	var gainBtn:MidiButton;
+	var visualBtn:MidiButton;
+	var bankBtn:MidiButton;
 	/** 增益模式状态（player 重建时恢复） */
 	var autoGainEnabled:Bool = false;
 
@@ -121,6 +142,26 @@ class MidiPlayerState extends MusicBeatState
 		bg.scrollFactor.set();
 		add(bg);
 
+		// 柱状可视化：24 根从屏幕底边长出来的柱子，加在背景之后、其它 UI 之前，
+		// 所以按钮/文字会压在柱子上，柱子只当背景层用。
+		var slot = FlxG.width / BAR_COUNT;
+		for (i in 0...BAR_COUNT)
+		{
+			var w = Std.int(slot * 0.68);
+			var bar = new FlxSprite(Std.int(slot * i + (slot - w) * 0.5), FlxG.height - BAR_MAX_H).makeGraphic(w, Std.int(BAR_MAX_H), 0xFF57F287);
+			// 以底边为锚点缩放，scale.y 变大就向上长
+			bar.origin.set(0, BAR_MAX_H);
+			bar.scale.y = 0;
+			bar.alpha = 0.30;
+			bar.scrollFactor.set();
+			bar.visible = false;
+			add(bar);
+			bars.push(bar);
+			barTargets.push(0.0);
+		}
+		for (i in 0...Spectrum.FFT_SIZE)
+			fftSamples.push(0.0);
+
 		titleText = new FlxText(0, 28, 0, tr('midi_title'), 32);
 		titleText.setFormat(fontPath(), 32, FlxColor.WHITE, CENTER, FlxTextBorderStyle.NONE);
 		titleText.screenCenter(X);
@@ -144,7 +185,10 @@ class MidiPlayerState extends MusicBeatState
 		progressBg.screenCenter(X);
 		add(progressBg);
 
-		progressFill = new FlxSprite(progressBg.x, progressBg.y).makeGraphic(BAR_W, 18, 0xFF57F287);
+		// 贴图建成白色，靠 color 染色——拖动预览时要把填充切成白色，
+		// 如果直接画成绿色就没法再变白了
+		progressFill = new FlxSprite(progressBg.x, progressBg.y).makeGraphic(BAR_W, 18, 0xFFFFFFFF);
+		progressFill.color = 0xFF57F287;
 		progressFill.origin.x = 0;
 		progressFill.scale.x = 0;
 		progressFill.scrollFactor.set();
@@ -180,32 +224,30 @@ class MidiPlayerState extends MusicBeatState
 		rightInfoText.scrollFactor.set();
 		add(rightInfoText);
 
-		var buttonY:Float = 410;
-		openBtnBg = makeButton(FlxG.width * 0.5 - 260, buttonY, 160, tr('midi_btn_open'));
-		stopBtnBg = makeButton(FlxG.width * 0.5 - 80, buttonY, 160, tr('midi_btn_stop'));
-		backBtnBg = makeButton(FlxG.width * 0.5 + 100, buttonY, 160, tr('midi_btn_back'));
-		openBtnText = makeButtonLabel(openBtnBg, tr('midi_btn_open'));
-		stopBtnText = makeButtonLabel(stopBtnBg, tr('midi_btn_stop'));
-		backBtnText = makeButtonLabel(backBtnBg, tr('midi_btn_back'));
+		// 5 列等宽网格：第一行播放控制（打开 / 暂停 / 停止 / 返回 / 音色库），
+		// 第二行设置（采样率 / 声部 / 增益 / 可视化）。两行共用同一列宽和起点。
+		var gridX = (FlxG.width - (BTN_W * 5 + BTN_GAP * 4)) * 0.5;
+		var col = BTN_W + BTN_GAP;
+		var row2Y = BTN_ROW1_Y + BTN_H + 12;
 
-		voiceModeBtnBg = makeButton(FlxG.width * 0.5 - 110, 375, 220, tr('midi_voices_auto'));
-		voiceModeBtnText = makeButtonLabel(voiceModeBtnBg, tr('midi_voices_auto'));
+		openBtn = new MidiButton(this, gridX, BTN_ROW1_Y, BTN_W, BTN_H, tr('midi_btn_open'), fontPath());
+		pauseBtn = new MidiButton(this, gridX + col, BTN_ROW1_Y, BTN_W, BTN_H, tr('midi_btn_pause'), fontPath());
+		stopBtn = new MidiButton(this, gridX + col * 2, BTN_ROW1_Y, BTN_W, BTN_H, tr('midi_btn_stop'), fontPath());
+		backBtn = new MidiButton(this, gridX + col * 3, BTN_ROW1_Y, BTN_W, BTN_H, tr('midi_btn_back'), fontPath());
+		// 音色库按钮：只表达“载入 / 卸载”，库名放在右侧信息栏里
+		bankBtn = new MidiButton(this, gridX + col * 4, BTN_ROW1_Y, BTN_W, BTN_H, bankLabel(), fontPath());
 
 		// 采样率按钮：从存档恢复档位（找不到时默认 48000）
 		var savedRate = ClientPrefs.data.midiSampleRate;
 		sampleRateIndex = SAMPLE_RATES.indexOf(savedRate);
 		if (sampleRateIndex < 0)
 			sampleRateIndex = 2;
-		sampleRateBtnBg = makeButton(FlxG.width * 0.5 - 290, 375, 160, tr('midi_btn_rate'));
-		sampleRateBtnText = makeButtonLabel(sampleRateBtnBg, sampleRateLabel());
 
+		sampleRateBtn = new MidiButton(this, gridX, row2Y, BTN_W, BTN_H, sampleRateLabel(), fontPath());
+		voiceModeBtn = new MidiButton(this, gridX + col, row2Y, BTN_W, BTN_H, tr('midi_voices_auto'), fontPath());
 		// 增益模式按钮：默认固定增益（高 NPS 响度稳定），可切到自动衰减
-		gainBtnBg = makeButton(FlxG.width * 0.5 + 130, 375, 150, gainLabel());
-		gainBtnText = makeButtonLabel(gainBtnBg, gainLabel());
-
-		// 音色库按钮：未载入时打开 .sf2 选择器，已载入时切回内置合成
-		bankBtnBg = makeButton(FlxG.width * 0.5 + 270, buttonY, 170, bankLabel());
-		bankBtnText = makeButtonLabel(bankBtnBg, bankLabel());
+		gainBtn = new MidiButton(this, gridX + col * 2, row2Y, BTN_W, BTN_H, gainLabel(), fontPath());
+		visualBtn = new MidiButton(this, gridX + col * 3, row2Y, BTN_W, BTN_H, tr('midi_visual_wave'), fontPath());
 
 		hintText = new FlxText(0, FlxG.height - 48, 0, tr('midi_hint'), 16);
 		hintText.setFormat(fontPath(), 16, 0xFF666666, CENTER, FlxTextBorderStyle.NONE);
@@ -215,23 +257,6 @@ class MidiPlayerState extends MusicBeatState
 
 		updateTextUI();
 		drawWave();
-	}
-
-	function makeButton(x:Float, y:Float, width:Int, label:String):FlxSprite
-	{
-		var bg = new FlxSprite(x, y).makeGraphic(width, 42, 0xFF333344);
-		bg.scrollFactor.set();
-		add(bg);
-		return bg;
-	}
-
-	function makeButtonLabel(bg:FlxSprite, label:String):FlxText
-	{
-		var text = new FlxText(bg.x, bg.y + 11, Std.int(bg.width), label, 16);
-		text.setFormat(fontPath(), 16, FlxColor.WHITE, CENTER, FlxTextBorderStyle.NONE);
-		text.scrollFactor.set();
-		add(text);
-		return text;
 	}
 
 	override function update(elapsed:Float):Void
@@ -264,132 +289,190 @@ class MidiPlayerState extends MusicBeatState
 				drawWave();
 		}
 
+		// 进度条只做“拖动预览”：按下记录目标位置，拖动中只更新显示，
+		// 松手才真正 seek——这样拖动时当前音频不会被切断
 		if (player != null)
 		{
 			#if desktop
 			if (FlxG.mouse.justPressed && FlxG.mouse.overlaps(progressBg, FlxG.camera))
-				seekFromPointer(FlxG.mouse.x);
-			if (controls.UI_LEFT_P)
-				seekBy(-5);
-			if (controls.UI_RIGHT_P)
-				seekBy(5);
+			{
+				dragging = true;
+				dragProgress = pointerRatio(FlxG.mouse.x);
+			}
+			if (dragging)
+			{
+				dragProgress = pointerRatio(FlxG.mouse.x);
+				if (FlxG.mouse.justReleased)
+				{
+					dragging = false;
+					commitSeek(dragProgress);
+				}
+			}
 			#else
 			if (TouchUtil.justPressed && TouchUtil.overlaps(progressBg, FlxG.camera))
-				seekFromPointer(TouchUtil.touch.x);
+			{
+				dragging = true;
+				dragProgress = pointerRatio(TouchUtil.touch.x);
+			}
+			if (dragging)
+			{
+				dragProgress = pointerRatio(TouchUtil.touch.x);
+				if (TouchUtil.justReleased)
+				{
+					dragging = false;
+					commitSeek(dragProgress);
+				}
+			}
 			#end
 		}
 
-		if (controls.BACK)
-		{
-			goBack();
-			return;
-		}
-
-		if (controls.ACCEPT || buttonHit(openBtnBg))
-		{
+		if (openBtn.hit())
 			openFile();
-			return;
-		}
 
+		// 键盘只留空格：暂停 / 继续。其余操作全部走按钮，避免和引擎其它按键冲突
 		#if desktop
-		if (FlxG.keys.justPressed.SPACE || buttonHit(stopBtnBg))
+		if (FlxG.keys.justPressed.SPACE || pauseBtn.hit())
 		#else
-		if (buttonHit(stopBtnBg))
+		if (pauseBtn.hit())
 		#end
 		{
+			togglePause();
+		}
+
+		if (stopBtn.hit())
 			stopPlayback();
-		}
 
-		#if desktop
-		if (FlxG.keys.justPressed.V || buttonHit(voiceModeBtnBg))
-		#else
-		if (buttonHit(voiceModeBtnBg))
-		#end
-		{
+		if (voiceModeBtn.hit())
 			toggleVoiceMode();
-		}
 
-		#if desktop
-		if (FlxG.keys.justPressed.R || buttonHit(sampleRateBtnBg))
-		#else
-		if (buttonHit(sampleRateBtnBg))
-		#end
-		{
+		if (sampleRateBtn.hit())
 			cycleSampleRate();
-		}
 
-		#if desktop
-		if (FlxG.keys.justPressed.G || buttonHit(gainBtnBg))
-		#else
-		if (buttonHit(gainBtnBg))
-		#end
-		{
+		if (gainBtn.hit())
 			toggleGain();
-		}
 
-		if (buttonHit(backBtnBg))
+		if (backBtn.hit())
 			goBack();
 
-		#if desktop
-		if (FlxG.keys.justPressed.B || buttonHit(bankBtnBg))
-		#else
-		if (buttonHit(bankBtnBg))
-		#end
-		{
+		if (bankBtn.hit())
 			toggleBank();
-		}
+
+		if (visualBtn.hit())
+			toggleVisual();
+
+		updateBars(elapsed);
+		refreshButtons();
 	}
 
 	function toggleVoiceMode():Void
 	{
 		unlimitedVoices = !unlimitedVoices;
 		if (player != null)
+		{
 			player.unlimitedVoices = unlimitedVoices;
 			player.autoGain = autoGainEnabled;
-		voiceModeBtnText.text = unlimitedVoices ? tr('midi_voices_unlimited') : tr('midi_voices_auto');
+		}
+		voiceModeBtn.setText(unlimitedVoices ? tr('midi_voices_unlimited') : tr('midi_voices_auto'));
 		updateTextUI();
 	}
 
-	function buttonHit(bg:FlxSprite):Bool
-	{
-		if (bg == null)
-			return false;
-		#if desktop
-		return FlxG.mouse.justPressed && FlxG.mouse.overlaps(bg, FlxG.camera);
-		#else
-		return TouchUtil.justPressed && TouchUtil.overlaps(bg, FlxG.camera);
-		#end
-	}
-
-	function seekFromPointer(x:Float):Void
+	/** 暂停 / 继续；暂停中按钮文案变成“继续” */
+	function togglePause():Void
 	{
 		if (player == null)
 			return;
-		var ratio = (x - progressBg.x) / BAR_W;
-		ratio = FlxMath.bound(ratio, 0, 1);
+		if (player.paused)
+			player.resume();
+		else
+			player.pause();
+	}
+
+	/** 切换可视化：波形（中间区域）/ 柱状（屏幕底部背景层） */
+	function toggleVisual():Void
+	{
+		barMode = !barMode;
+		visualBtn.setText(tr(barMode ? 'midi_visual_bars' : 'midi_visual_wave'));
+		waveSprite.visible = !barMode;
+		for (b in bars)
+			b.visible = barMode;
+		if (barMode)
+			spectrumTimer = SPECTRUM_INTERVAL; // 切过去立刻出一帧
+	}
+
+	/**
+	 *  柱状图：每 50ms 算一次频谱目标高度，柱子按帧去追赶。
+	 *  上升直接到位、回落按帧衰减，观感上更接近常见播放器的柱状图。
+	 */
+	function updateBars(elapsed:Float):Void
+	{
+		if (barMode)
+		{
+			spectrumTimer += elapsed;
+			if (spectrumTimer >= SPECTRUM_INTERVAL)
+			{
+				spectrumTimer = 0;
+				refreshBarTargets();
+			}
+		}
+		for (i in 0...BAR_COUNT)
+		{
+			var bar = bars[i];
+			var target = barTargets[i];
+			var cur = bar.scale.y;
+			bar.scale.y = target > cur ? target : cur * 0.88;
+		}
+	}
+
+	function refreshBarTargets():Void
+	{
+		if (player == null || !player.playing)
+		{
+			for (i in 0...BAR_COUNT)
+				barTargets[i] = 0;
+			return;
+		}
+		player.stream.copyLatest(fftSamples, Spectrum.FFT_SIZE);
+		Spectrum.analyze(fftSamples, player.sampleRate, BAR_COUNT, barTargets);
+	}
+
+	/** 每帧刷新按钮状态：悬停提亮、按下压暗、禁用变暗 */
+	function refreshButtons():Void
+	{
+		// 没有 MIDI 时“停止”没有意义；音色库解析中不接受再次点击
+		stopBtn.enabled = player != null;
+		// 只有在播放或暂停时“暂停 / 继续”才有意义
+		pauseBtn.enabled = player != null && (player.playing || player.paused);
+		bankBtn.enabled = !bankLoading;
+
+		var pauseLabel = (player != null && player.paused) ? tr('midi_btn_resume') : tr('midi_btn_pause');
+		if (pauseBtn.text.text != pauseLabel)
+			pauseBtn.setText(pauseLabel);
+
+		openBtn.syncVisual();
+		pauseBtn.syncVisual();
+		stopBtn.syncVisual();
+		backBtn.syncVisual();
+		voiceModeBtn.syncVisual();
+		sampleRateBtn.syncVisual();
+		gainBtn.syncVisual();
+		visualBtn.syncVisual();
+		bankBtn.syncVisual();
+	}
+
+	/** 把指针横坐标换算成 0..1 的进度比例 */
+	function pointerRatio(x:Float):Float
+	{
+		return FlxMath.bound((x - progressBg.x) / BAR_W, 0, 1);
+	}
+
+	/** 松手后真正跳转到拖动位置 */
+	function commitSeek(ratio:Float):Void
+	{
+		if (player == null)
+			return;
 		try
 		{
 			player.seek(ratio * player.duration);
-			displayProgress = player.progress;
-			lastFinished = false;
-			status = tr('midi_status_playing');
-		}
-		catch (e:Dynamic)
-		{
-			status = tr('midi_status_seek_failed');
-			trace('MIDI seek failed: $e');
-		}
-		updateTextUI();
-		drawWave();
-	}
-
-	function seekBy(seconds:Float):Void
-	{
-		if (player == null)
-			return;
-		try
-		{
-			player.seek(player.position + seconds);
 			displayProgress = player.progress;
 			lastFinished = false;
 			status = tr('midi_status_playing');
@@ -461,6 +544,7 @@ class MidiPlayerState extends MusicBeatState
 	{
 		if (player == null)
 			return;
+		dragging = false;
 		player.dispose();
 		player = null;
 		currentBytes = null;
@@ -503,14 +587,20 @@ class MidiPlayerState extends MusicBeatState
 
 	// ------------------------------------------------------------ 音色库
 
+	/** 音色库按钮文案：只表达“载入 / 卸载”，库名显示在右侧信息栏 */
+	function bankLabel():String
+	{
+		return currentBank == null ? tr('midi_btn_bank_load') : tr('midi_btn_bank_unload');
+	}
+
 	/**
-	 *  音色库显示名。
+	 *  音色库显示名（右侧信息栏用）。
 	 *
 	 *  优先用库里的 INAM（现代库是 UTF-8，能正常显示中文/日文）；
 	 *  解析器对非 UTF-8 编码（GBK 等）的字段会返回空串——按字节硬转只会在界面上
 	 *  留一排豆腐块，这时改用文件名顶替。
 	 */
-	function bankLabel():String
+	function bankNameLabel():String
 	{
 		if (currentBank == null)
 			return tr('midi_bank_builtin');
@@ -532,7 +622,7 @@ class MidiPlayerState extends MusicBeatState
 			applyBank(null);
 			currentBank = null;
 			currentBankFileName = "";
-			bankBtnText.text = bankLabel();
+			bankBtn.setText(bankLabel());
 			status = tr('midi_status_bank_cleared');
 			updateTextUI();
 			return;
@@ -625,7 +715,7 @@ class MidiPlayerState extends MusicBeatState
 		currentBankFileName = pendingBankFileName;
 		pendingBankFileName = "";
 		applyBank(currentBank);
-		bankBtnText.text = bankLabel();
+		bankBtn.setText(bankLabel());
 		status = tr('midi_status_bank_loaded');
 		updateTextUI();
 	}
@@ -649,7 +739,7 @@ class MidiPlayerState extends MusicBeatState
 		autoGainEnabled = !autoGainEnabled;
 		if (player != null)
 			player.autoGain = autoGainEnabled;
-		gainBtnText.text = gainLabel();
+		gainBtn.setText(gainLabel());
 		status = tr('midi_status_gain_changed');
 		updateTextUI();
 	}
@@ -661,7 +751,7 @@ class MidiPlayerState extends MusicBeatState
 		var rate = currentSampleRate();
 		ClientPrefs.data.midiSampleRate = rate;
 		ClientPrefs.saveSettings();
-		sampleRateBtnText.text = sampleRateLabel();
+		sampleRateBtn.setText(sampleRateLabel());
 
 		if (currentBytes != null)
 		{
@@ -768,8 +858,19 @@ class MidiPlayerState extends MusicBeatState
 
 		if (player != null)
 		{
-			var percent = Std.int(player.progress * 100);
-			timeText.text = '${formatTime(player.position)} / ${formatTime(player.duration)}  ($percent%)';
+			if (dragging)
+			{
+				// 拖动中：左边是当前播放位置（仍在走），右边是松手后会跳到的位置
+				var targetSec = dragProgress * player.duration;
+				timeText.text = '${formatTime(player.position)} → ${formatTime(targetSec)} / ${formatTime(player.duration)}';
+				timeText.color = 0xFF57F287;
+			}
+			else
+			{
+				var percent = Std.int(player.progress * 100);
+				timeText.text = '${formatTime(player.position)} / ${formatTime(player.duration)}  ($percent%)';
+				timeText.color = FlxColor.WHITE;
+			}
 			var limit = player.effectiveVoiceLimit;
 			var limitLabel = (limit >= MidiSynth.MAX_VOICES) ? tr('midi_value_unlimited') : Std.string(limit);
 
@@ -792,7 +893,7 @@ class MidiPlayerState extends MusicBeatState
 				pad(tr('midi_col_workers'), player.activeWorkers + ' / ' + player.workerCount),
 				pad(tr('midi_col_scope'), Std.string(MidiStream.SCOPE_SIZE)),
 				pad(tr('midi_col_render'), Math.round(player.lastRenderMs * 10) / 10 + ' / ' + Math.round(player.avgRenderMs * 10) / 10 + ' ' + tr('midi_unit_ms')),
-				pad(tr('midi_col_bank'), player.useSampler ? bankLabel() : tr('midi_bank_builtin')),
+				pad(tr('midi_col_bank'), bankNameLabel()),
 				pad(tr('midi_col_buffer'), player.bufferDepth + ' ' + tr('midi_unit_queued')),
 				pad(tr('midi_col_parallel'), par + '%'),
 				pad(tr('midi_col_peak_vox'), Std.string(player.peakVoices)),
@@ -805,6 +906,7 @@ class MidiPlayerState extends MusicBeatState
 		else
 		{
 			timeText.text = '00:00 / 00:00  (0%)';
+			timeText.color = FlxColor.WHITE;
 			leftInfoText.text = pad(tr('midi_col_nps'), '0 ' + tr('midi_unit_s')) + '\n'
 				+ pad(tr('midi_col_notes'), '0 / 0') + '\n'
 				+ pad(tr('midi_col_voices'), '0') + '\n'
@@ -826,6 +928,17 @@ class MidiPlayerState extends MusicBeatState
 
 	function updateProgressVisual(elapsed:Float):Void
 	{
+		// 拖动中：填充直接跟手并变白，音频仍在原位置继续播，松手才 seek
+		if (dragging)
+		{
+			displayProgress = dragProgress;
+			progressFill.color = 0xFFFFFFFF;
+			progressFill.scale.x = dragProgress;
+			progressHead.x = progressBg.x + dragProgress * BAR_W - 3;
+			return;
+		}
+		progressFill.color = 0xFF57F287;
+
 		var target = player != null ? player.progress : 0;
 		if (target < 0) target = 0;
 		if (target > 1) target = 1;
@@ -901,3 +1014,113 @@ class MidiPlayerState extends MusicBeatState
 		super.destroy();
 	}
 }
+
+/**
+ *  播放器按钮：纯色块 + 2px 描边 + 居中文字。
+ *
+ *  界面用的是点阵字体，圆角、渐变、阴影都会糊成一片，所以状态只用纯色区分：
+ *  普通 / 悬停（提亮 + 绿色描边）/ 按下（压暗）/ 禁用（更暗 + 灰字）。
+ *  贴图只建一次白色，之后靠 color 染色，避免每次变色都重新分配 BitmapData。
+ */
+private class MidiButton
+{
+	static inline var COLOR_NORMAL = 0xFF333344;
+	static inline var COLOR_HOVER = 0xFF44445C;
+	static inline var COLOR_PRESSED = 0xFF2A2A38;
+	static inline var COLOR_DISABLED = 0xFF26262E;
+	static inline var COLOR_ACCENT = 0xFF57F287;
+	static inline var COLOR_TEXT = 0xFFFFFFFF;
+	static inline var COLOR_TEXT_OFF = 0xFF6A6A72;
+
+	static inline var STATE_NORMAL = 0;
+	static inline var STATE_HOVER = 1;
+	static inline var STATE_PRESSED = 2;
+	static inline var STATE_DISABLED = 3;
+
+	public var bg(default, null):FlxSprite;
+	public var text(default, null):FlxText;
+
+	var border:FlxSprite;
+	var state:Int = -1;
+
+	public var enabled(default, set):Bool = true;
+
+	public function new(target:flixel.FlxState, x:Float, y:Float, width:Int, height:Int, label:String, font:String)
+	{
+		border = new FlxSprite(x - 2, y - 2).makeGraphic(width + 4, height + 4, 0xFFFFFFFF);
+		border.color = COLOR_ACCENT;
+		border.scrollFactor.set();
+		border.visible = false;
+		target.add(border);
+
+		bg = new FlxSprite(x, y).makeGraphic(width, height, 0xFFFFFFFF);
+		bg.color = COLOR_NORMAL;
+		bg.scrollFactor.set();
+		target.add(bg);
+
+		text = new FlxText(x, y + (height - 20) * 0.5, width, label, 16);
+		text.setFormat(font, 16, COLOR_TEXT, CENTER, FlxTextBorderStyle.NONE);
+		text.scrollFactor.set();
+		target.add(text);
+	}
+
+	public function setText(value:String):Void
+	{
+		text.text = value;
+	}
+
+	/** 是否被点击（禁用时永远不触发） */
+	public function hit():Bool
+	{
+		if (!enabled)
+			return false;
+		#if desktop
+		return FlxG.mouse.justPressed && FlxG.mouse.overlaps(bg, FlxG.camera);
+		#else
+		return TouchUtil.justPressed && TouchUtil.overlaps(bg, FlxG.camera);
+		#end
+	}
+
+	/** 每帧调用：刷新悬停 / 按下状态，状态没变时不重绘 */
+	public function syncVisual():Void
+	{
+		var s = STATE_NORMAL;
+		if (!enabled)
+		{
+			s = STATE_DISABLED;
+		}
+		else
+		{
+			#if desktop
+			if (FlxG.mouse.overlaps(bg, FlxG.camera))
+				s = FlxG.mouse.pressed ? STATE_PRESSED : STATE_HOVER;
+			#else
+			if ((TouchUtil.pressed || TouchUtil.justPressed) && TouchUtil.overlaps(bg, FlxG.camera))
+				s = STATE_PRESSED;
+			#end
+		}
+		if (s == state)
+			return;
+		state = s;
+		border.visible = s == STATE_HOVER || s == STATE_PRESSED;
+		bg.color = switch (s)
+		{
+			case STATE_HOVER: COLOR_HOVER;
+			case STATE_PRESSED: COLOR_PRESSED;
+			case STATE_DISABLED: COLOR_DISABLED;
+			default: COLOR_NORMAL;
+		};
+		text.color = enabled ? COLOR_TEXT : COLOR_TEXT_OFF;
+	}
+
+	function set_enabled(value:Bool):Bool
+	{
+		if (enabled == value)
+			return value;
+		enabled = value;
+		state = -1;
+		return value;
+	}
+}
+
+
