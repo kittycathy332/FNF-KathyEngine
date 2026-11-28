@@ -77,6 +77,10 @@ class MidiPlayerState extends MusicBeatState
 	var voiceModeBtnText:FlxText;
 	var sampleRateBtnBg:FlxSprite;
 	var sampleRateBtnText:FlxText;
+	var gainBtnBg:FlxSprite;
+	var gainBtnText:FlxText;
+	/** 增益模式状态（player 重建时恢复） */
+	var autoGainEnabled:Bool = false;
 
 	/** 采样率切换档位，索引对应 SAMPLE_RATES */
 	static final SAMPLE_RATES:Array<Int> = [22050, 44100, 48000];
@@ -172,6 +176,10 @@ class MidiPlayerState extends MusicBeatState
 			sampleRateIndex = 2;
 		sampleRateBtnBg = makeButton(FlxG.width * 0.5 - 290, 375, 160, tr('midi_btn_rate'));
 		sampleRateBtnText = makeButtonLabel(sampleRateBtnBg, sampleRateLabel());
+
+		// 增益模式按钮：默认固定增益（高 NPS 响度稳定），可切到自动衰减
+		gainBtnBg = makeButton(FlxG.width * 0.5 + 130, 375, 150, gainLabel());
+		gainBtnText = makeButtonLabel(gainBtnBg, gainLabel());
 
 		hintText = new FlxText(0, FlxG.height - 48, 0, tr('midi_hint'), 16);
 		hintText.setFormat(fontPath(), 16, 0xFF666666, CENTER, FlxTextBorderStyle.NONE);
@@ -282,6 +290,15 @@ class MidiPlayerState extends MusicBeatState
 			cycleSampleRate();
 		}
 
+		#if desktop
+		if (FlxG.keys.justPressed.G || buttonHit(gainBtnBg))
+		#else
+		if (buttonHit(gainBtnBg))
+		#end
+		{
+			toggleGain();
+		}
+
 		if (buttonHit(backBtnBg))
 			goBack();
 	}
@@ -291,6 +308,7 @@ class MidiPlayerState extends MusicBeatState
 		unlimitedVoices = !unlimitedVoices;
 		if (player != null)
 			player.unlimitedVoices = unlimitedVoices;
+			player.autoGain = autoGainEnabled;
 		voiceModeBtnText.text = unlimitedVoices ? tr('midi_voices_unlimited') : tr('midi_voices_auto');
 		updateTextUI();
 	}
@@ -371,6 +389,7 @@ class MidiPlayerState extends MusicBeatState
 					currentName = name;
 					player = MidiStreamPlayer.fromBytes(bytes, currentSampleRate(), name);
 					player.unlimitedVoices = unlimitedVoices;
+					player.autoGain = autoGainEnabled;
 					player.play();
 					displayProgress = 0;
 					status = tr('midi_status_playing');
@@ -435,6 +454,21 @@ class MidiPlayerState extends MusicBeatState
 		return tr('midi_btn_rate') + ': ' + Std.int(currentSampleRate() / 1000) + 'k';
 	}
 
+	function gainLabel():String
+	{
+		return autoGainEnabled ? tr('midi_gain_auto') : tr('midi_gain_fixed');
+	}
+
+	function toggleGain():Void
+	{
+		autoGainEnabled = !autoGainEnabled;
+		if (player != null)
+			player.autoGain = autoGainEnabled;
+		gainBtnText.text = gainLabel();
+		status = tr('midi_status_gain_changed');
+		updateTextUI();
+	}
+
 	/** 切换采样率：保存设置；若已载入 MIDI 则用新采样率重建，并从原时间继续播放 */
 	function cycleSampleRate():Void
 	{
@@ -457,6 +491,7 @@ class MidiPlayerState extends MusicBeatState
 			{
 				player = MidiStreamPlayer.fromBytes(currentBytes, rate, currentName);
 				player.unlimitedVoices = unlimitedVoices;
+				player.autoGain = autoGainEnabled;
 				player.seek(savedPos);
 				if (wasPlaying)
 					player.play();

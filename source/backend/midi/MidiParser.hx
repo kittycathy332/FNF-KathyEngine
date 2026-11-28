@@ -8,6 +8,257 @@ import haxe.io.Bytes;
  */
 class MidiParser
 {
+	/**
+	 * 播放专用解析：直接产出紧凑事件流（并行 Int 数组），不创建任何 MidiEvent /
+	 * MidiMessage 对象。大型黑乐谱（4.3K，879 万事件）用 parse() 的对象数组会耗尽
+	 * 内存，此路径把每事件压到 8 字节，约 70MB 即可容纳。
+	 *
+	 * 流程：解析成 (tick, packed) → 整数快排按 tick → 线性换算 sample + tempo map。
+	 */
+	public static function parseForPlayback(bytes:Bytes, sampleRate:Int):MidiEventStream
+	{
+		if (bytes == null || bytes.length < 14)
+			throw "MIDI: 文件太短或为空";
+
+		var r = new MidiByteReader(bytes);
+		if (r.readString(4) != "MThd")
+			throw "MIDI: 缺少 MThd 文件头（不是标准 MIDI 文件）";
+
+		var headerLength = r.readUInt32();
+		var format = r.readUInt16();
+		var trackCount = r.readUInt16();
+		var division = r.readUInt16();
+		if (headerLength > 6)
+			r.skip(headerLength - 6);
+
+		var ticksPerQuarter = (division & 0x8000) != 0 ? 480 : division;
+		if (ticksPerQuarter <= 0)
+			ticksPerQuarter = 480;
+
+		// 紧凑暂存：sortKey = tick*8 + type（type 即同 tick 优先级），与 packed 并行；
+		// tempo 事件单独收集（tick -> micros）
+		var keys:Array<Int> = [];
+		var packed:Array<Int> = [];
+		var tempoTicks:Array<Int> = [];
+		var tempoValues:Array<Int> = [];
+		var totalNotes = 0;
+
+		for (track in 0...trackCount)
+		{
+			if (r.remaining() < 8)
+				break; // 容忍尾部轨道头缺失，避免整曲失败
+			var id = r.readString(4);
+			if (id != "MTrk")
+				break;
+			var length = r.readUInt32();
+			var end = r.position + length;
+			if (end > bytes.length)
+				break;
+
+			var tick = 0;
+			var runningStatus = -1;
+			while (r.position < end)
+			{
+				var delta = r.readVLQ();
+				tick += delta;
+
+				var first = bytes.get(r.position);
+				var status:Int;
+				if ((first & 0x80) != 0)
+				{
+					status = r.readByte();
+					if (status < 0xF0)
+						runningStatus = status;
+				}
+				else
+				{
+					if (runningStatus < 0)
+						throw "MIDI: 遇到 running status 但没有前置状态字节";
+					status = runningStatus;
+				}
+
+				var type = status & 0xF0;
+				var ch = status & 0x0F;
+				switch (type)
+				{
+					case 0x80: // note off
+						var note = r.readByte();
+						var vel = r.readByte();
+						keys.push(tick * 8 + MidiEventStream.NOTE_OFF);
+						packed.push(pack(MidiEventStream.NOTE_OFF, ch, note, vel, 0));
+					case 0x90: // note on（velocity 0 等价 note off）
+						var note = r.readByte();
+						var vel = r.readByte();
+						if (vel == 0)
+						{
+							keys.push(tick * 8 + MidiEventStream.NOTE_OFF);
+							packed.push(pack(MidiEventStream.NOTE_OFF, ch, note, 0, 0));
+						}
+						else
+						{
+							keys.push(tick * 8 + MidiEventStream.NOTE_ON);
+							packed.push(pack(MidiEventStream.NOTE_ON, ch, note, vel, 0));
+							totalNotes++;
+						}
+					case 0xA0: // aftertouch：播放器忽略
+						r.readByte();
+						r.readByte();
+					case 0xB0: // control change：只保留音量(7/11)，其余丢弃省内存
+						var ctrl = r.readByte();
+						var val = r.readByte();
+						if (ctrl == 7 || ctrl == 11)
+						{
+							keys.push(tick * 8 + MidiEventStream.CONTROL);
+							packed.push(pack(MidiEventStream.CONTROL, ch, ctrl, val, 0));
+						}
+					case 0xC0: // program change
+						var prog = r.readByte();
+						keys.push(tick * 8 + MidiEventStream.PROGRAM);
+						packed.push(pack(MidiEventStream.PROGRAM, ch, prog, 0, 0));
+					case 0xD0: // channel aftertouch：忽略
+						r.readByte();
+					case 0xE0: // pitch bend
+						var lo = r.readByte();
+						var hi = r.readByte();
+						keys.push(tick * 8 + MidiEventStream.BEND);
+						packed.push(pack(MidiEventStream.BEND, ch, lo, hi, 0));
+					case 0xF0:
+						if (status == 0xFF)
+						{
+							var metaType = r.readByte();
+							var len = r.readVLQ();
+							if (metaType == 0x51 && len >= 3)
+							{
+								var micros = (bytes.get(r.position) << 16)
+									| (bytes.get(r.position + 1) << 8) | bytes.get(r.position + 2);
+								tempoTicks.push(tick);
+								tempoValues.push(micros > 0 ? micros : 500000);
+								keys.push(tick * 8 + MidiEventStream.TEMPO);
+								packed.push(pack(MidiEventStream.TEMPO, 0,
+									(micros >> 16) & 0xFF, (micros >> 8) & 0xFF, micros & 0xFF));
+							}
+							r.skip(len);
+						}
+						else
+							r.skip(r.readVLQ());
+					default:
+						r.readByte();
+				}
+			}
+			if (r.position != end)
+				r.seek(end);
+		}
+
+		var count = keys.length;
+
+		// 整数快排：按组合键 (tick*8+type) 排序，同时交换 keys 与 packed。
+		// 纯整数比较，比对 879 万个匿名对象排序快一个数量级。
+		sortEvents(keys, packed, 0, count - 1);
+
+		// tempo 事件也需按 tick 排序
+		sortTempo(tempoTicks, tempoValues, 0, tempoTicks.length - 1);
+
+		var out = new MidiEventStream();
+		out.division = ticksPerQuarter;
+		out.totalNotes = totalNotes;
+
+		// 第二遍：按排序后的 tick 线性换算 sample，并生成 tempo map
+		var tp = 0; // tempo 指针
+		var tempoMicros = 500000;
+		var lastTick = 0;
+		var timeSec = 0.0;
+		var beat = 0.0;
+		var lastSample = 0;
+
+		// 初始 tempo 点
+		out.tempoSamples.push(0);
+		out.tempoBeats.push(0.0);
+		out.tempoMicros.push(500000);
+
+		for (i in 0...count)
+		{
+			var t = keys[i] >>> 3; // 解出 tick（低 3 位是 type 优先级）
+			if (t > lastTick)
+			{
+				var dBeat = (t - lastTick) / ticksPerQuarter;
+				timeSec += dBeat * (tempoMicros / 1000000.0);
+				beat += dBeat;
+				lastTick = t;
+			}
+			var sample = Std.int(timeSec * sampleRate);
+			out.samples.push(sample);
+			out.packed.push(packed[i]);
+			if (sample > lastSample)
+				lastSample = sample;
+
+			// 更新 tempo（同 tick 的 tempo 已排在音符前面）
+			while (tp < tempoTicks.length && tempoTicks[tp] <= t)
+			{
+				tempoMicros = tempoValues[tp];
+				tp++;
+				out.tempoSamples.push(sample);
+				out.tempoBeats.push(beat);
+				out.tempoMicros.push(tempoMicros);
+			}
+		}
+
+		out.count = count;
+		out.durationSamples = lastSample + MidiSynth.RELEASE_SAMPLES;
+		return out;
+	}
+
+	static inline function pack(type:Int, ch:Int, d1:Int, d2:Int, d3:Int):Int
+	{
+		return (type << 28) | (ch << 24) | (d1 << 16) | (d2 << 8) | d3;
+	}
+
+	/** 按组合键 (tick*8+type) 整数快排，同时交换 keys 与 packed。比对象排序快一个数量级。 */
+	static function sortEvents(keys:Array<Int>, packed:Array<Int>, lo:Int, hi:Int):Void
+	{
+		if (lo >= hi)
+			return;
+		var i = lo;
+		var j = hi;
+		var pivot = keys[(lo + hi) >> 1];
+		while (i <= j)
+		{
+			while (keys[i] < pivot) i++;
+			while (keys[j] > pivot) j--;
+			if (i <= j)
+			{
+				var kk = keys[i]; keys[i] = keys[j]; keys[j] = kk;
+				var pp = packed[i]; packed[i] = packed[j]; packed[j] = pp;
+				i++;
+				j--;
+			}
+		}
+		if (lo < j) sortEvents(keys, packed, lo, j);
+		if (i < hi) sortEvents(keys, packed, i, hi);
+	}
+
+	static function sortTempo(ticks:Array<Int>, values:Array<Int>, lo:Int, hi:Int):Void
+	{
+		if (lo >= hi)
+			return;
+		var i = lo;
+		var j = hi;
+		var pivot = ticks[(lo + hi) >> 1];
+		while (i <= j)
+		{
+			while (ticks[i] < pivot) i++;
+			while (ticks[j] > pivot) j--;
+			if (i <= j)
+			{
+				var tt = ticks[i]; ticks[i] = ticks[j]; ticks[j] = tt;
+				var vv = values[i]; values[i] = values[j]; values[j] = vv;
+				i++;
+				j--;
+			}
+		}
+		if (lo < j) sortTempo(ticks, values, lo, j);
+		if (i < hi) sortTempo(ticks, values, i, hi);
+	}
+
 	public static function parse(bytes:Bytes):MidiSong
 	{
 		if (bytes == null || bytes.length < 14)

@@ -1,7 +1,6 @@
 {
 	"midi_title": "MIDI 播放器",
 	"midi_font": "unifont-18.0.01.otf",
-
 	"midi_status_ready": "就绪 - 未载入文件",
 	"midi_status_playing": "播放中",
 	"midi_status_finished": "播放完毕",
@@ -12,19 +11,19 @@
 	"midi_status_seek_failed": "跳转失败",
 	"midi_status_load_failed": "载入失败：{$0}",
 	"midi_status_rate_changed": "采样率已切换",
-
+	"midi_status_gain_changed": "增益模式已切换",
 	"midi_btn_open": "打开 MIDI",
 	"midi_btn_stop": "停止",
 	"midi_btn_back": "返回",
 	"midi_btn_rate": "采样率",
+	"midi_gain_auto": "增益：自动",
+	"midi_gain_fixed": "增益：固定",
 	"midi_voices_auto": "声部：自动",
 	"midi_voices_unlimited": "声部：无限制",
-
-	"midi_hint": "回车：打开   空格：停止   Esc：返回   左右：跳转   V：声部   R：采样率",
+	"midi_hint": "回车：打开   空格：停止   Esc：返回   左右：跳转   V：声部   R：采样率   G：增益",
 	"midi_label_status": "状态：",
 	"midi_label_file": "文件：",
 	"midi_file_none": "无",
-
 	"midi_col_nps": "音符/秒",
 	"midi_col_notes": "音符数",
 	"midi_col_voices": "声部",
@@ -41,7 +40,6 @@
 	"midi_col_fmt_trk": "格式/轨",
 	"midi_col_div_evt": "精度/事件",
 	"midi_col_fps": "帧率",
-
 	"midi_unit_s": "/秒",
 	"midi_unit_ms": "毫秒",
 	"midi_unit_queued": "排队",

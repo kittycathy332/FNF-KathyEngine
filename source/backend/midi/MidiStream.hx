@@ -59,10 +59,22 @@ class MidiStream
 	/** 根据实测渲染耗时动态调整；关闭后保留全部声部（可能卡顿） */
 	public var adaptiveVoices:Bool = true;
 
+	/**
+	 * 自动增益：按声部数衰减音量以防叠音削波。
+	 * 默认关闭——固定增益下高 NPS 段落响度稳定，仅在超出 ±1 时硬限幅。
+	 * 开启后恢复旧的 0.32/(1+n*0.02) 曲线（声部越多声音越小）。
+	 */
+	public var autoGain:Bool = false;
+	/** 固定增益系数（autoGain 关闭时使用） */
+	public var fixedGain:Float = 0.32;
+
 	/** 当前声部上限；无上限模式下为 MAX_VOICES */
 	public var voiceLimit:Int = MidiSynth.MAX_VOICES;
 
-	var scheduled:Array<MidiScheduledEvent>;
+	/** 紧凑事件源：从 MidiEventStream 直接引用（零复制），或与旧路径共用的数组 */
+	var eventSamples:Array<Int> = [];
+	var eventPacked:Array<Int> = [];
+	var eventsLen:Int = 0;
 	var eventIndex:Int = 0;
 	var lastEventSample:Int = 0;
 
@@ -121,17 +133,48 @@ class MidiStream
 	public var parallelMinVoices:Int = 128;
 	#end
 
-	public function new(song:MidiSong, ?sampleRate:Int = 22050)
+	/**
+	 * 旧构造（兼容离线 render / 小文件）：从 MidiSong 的对象事件建紧凑数组。
+	 * 大型文件请走 fromCompact()，避免对象数组带来的内存翻倍。
+	 */
+	public function new(?song:MidiSong, ?sampleRate:Int = 22050, ?compact:MidiEventStream)
 	{
-		if (song == null || song.events == null)
-			throw "MIDI: 没有可播放的事件";
-
 		this.sampleRate = sampleRate < 8000 ? 8000 : sampleRate;
 		MidiSynth.ensureSineTable();
 
-		scope = new Array<Float>();
-		for (i in 0...SCOPE_SIZE)
-			scope.push(0.0);
+		if (compact != null)
+		{
+			// 播放专用：直接引用紧凑数组，零复制
+			eventSamples = compact.samples;
+			eventPacked = compact.packed;
+			eventsLen = compact.count;
+			songFormat = 0;
+			songTracks = 0;
+			songDivision = compact.division > 0 ? compact.division : 480;
+			songEventCount = compact.count;
+			totalNoteCount = compact.totalNotes;
+			durationSamples = compact.durationSamples;
+			lastEventSample = compact.durationSamples - MidiSynth.RELEASE_SAMPLES;
+			tempoPoints = [];
+			for (i in 0...compact.tempoSamples.length)
+				tempoPoints.push({
+					sample: compact.tempoSamples[i],
+					beat: compact.tempoBeats[i],
+					micros: compact.tempoMicros[i]
+				});
+			if (compact.tempoSamples.length > 0)
+			{
+				var last = compact.tempoSamples.length - 1;
+				var micros = compact.tempoMicros[last];
+				var secs = (durationSamples - compact.tempoSamples[last]) / this.sampleRate;
+				totalBeatsValue = compact.tempoBeats[last] + secs * (1000000.0 / micros);
+			}
+			initCommon();
+			return;
+		}
+
+		if (song == null || song.events == null)
+			throw "MIDI: 没有可播放的事件";
 
 		songFormat = song.format;
 		songTracks = song.tracks;
@@ -142,7 +185,6 @@ class MidiStream
 		var lastTick = 0;
 		var timeSec = 0.0;
 		var beat = 0.0;
-		scheduled = [];
 		tempoPoints = [{sample: 0, beat: 0.0, micros: 500000}];
 
 		for (e in song.events)
@@ -155,7 +197,8 @@ class MidiStream
 				lastTick = e.tick;
 			}
 			var sample = Std.int(timeSec * this.sampleRate);
-			scheduled.push({sample: sample, message: e.message, tick: e.tick, beat: beat});
+			eventSamples.push(sample);
+			eventPacked.push(packFromMessage(e.message));
 			if (sample > lastEventSample)
 				lastEventSample = sample;
 
@@ -170,23 +213,69 @@ class MidiStream
 				default:
 			}
 		}
+		eventsLen = eventSamples.length;
 
 		durationSamples = lastEventSample + MidiSynth.RELEASE_SAMPLES;
 		totalBeatsValue = beat;
+		initCommon();
+	}
 
+	/** 播放专用工厂：直接引用 MidiEventStream 的紧凑数组，零复制 */
+	public static function fromCompact(compact:MidiEventStream, sampleRate:Int):MidiStream
+	{
+		return new MidiStream(null, sampleRate, compact);
+	}
+
+	/** 两种构造共用的初始化（scope / 通道状态 / worker） */
+	function initCommon():Void
+	{
+		scope = new Array<Float>();
+		for (i in 0...SCOPE_SIZE)
+			scope.push(0.0);
 		for (i in 0...16)
 		{
 			programs.push(0);
 			volumes.push(1.0);
 			bends.push(1.0);
 		}
-
 		#if cpp
-		// 不再在构造时创建常驻 worker：绝大多数 MIDI 用不到并行，
-		// 白开最多 16 条线程既占栈内存又让 Android 调度器把任务分散到小核。
-		// 真正需要并行时由 ensureWorkers() 惰性创建。
 		workerCount = detectCoreCount();
 		#end
+	}
+
+	/** 把打包的整数还原成消息（短命对象，每块仅几百个，GC 可快速回收） */
+	static inline function decodeMessage(p:Int):MidiMessage
+	{
+		var type = MidiEventStream.type(p);
+		var ch = MidiEventStream.channel(p);
+		var d1 = MidiEventStream.data1(p);
+		var d2 = MidiEventStream.data2(p);
+		return switch (type)
+		{
+			case MidiEventStream.NOTE_ON: NoteOn(ch, d1, d2);
+			case MidiEventStream.NOTE_OFF: NoteOff(ch, d1, d2);
+			case MidiEventStream.PROGRAM: ProgramChange(ch, d1);
+			case MidiEventStream.CONTROL: ControlChange(ch, d1, d2);
+			case MidiEventStream.BEND: PitchBend(ch, MidiEventStream.bendOf(p));
+			case MidiEventStream.TEMPO: Tempo(MidiEventStream.tempoOf(p));
+			case MidiEventStream.TIME_SIG: TimeSignature(d1, d2);
+			default: EndOfTrack;
+		};
+	}
+
+	static function packFromMessage(msg:MidiMessage):Int
+	{
+		return switch (msg)
+		{
+			case NoteOn(c, n, v): (MidiEventStream.NOTE_ON << 28) | (c << 24) | (n << 16) | (v << 8);
+			case NoteOff(c, n, v): (MidiEventStream.NOTE_OFF << 28) | (c << 24) | (n << 16) | (v << 8);
+			case ProgramChange(c, p): (MidiEventStream.PROGRAM << 28) | (c << 24) | (p << 16);
+			case ControlChange(c, ct, v): (MidiEventStream.CONTROL << 28) | (c << 24) | (ct << 16) | (v << 8);
+			case PitchBend(c, v): (MidiEventStream.BEND << 28) | (c << 24) | (((v + 8192) & 0x7F) << 16) | (((v + 8192) >> 7) & 0x7F) << 8;
+			case Tempo(t): (MidiEventStream.TEMPO << 28) | (((t >> 16) & 0xFF) << 16) | (((t >> 8) & 0xFF) << 8) | (t & 0xFF);
+			case TimeSignature(n, d): (MidiEventStream.TIME_SIG << 28) | (n << 16) | (d << 8);
+			case EndOfTrack: (MidiEventStream.END_OF_TRACK << 28);
+		}
 	}
 
 	#if cpp
@@ -420,9 +509,9 @@ class MidiStream
 		// 跨越跳转点的音符不恢复，下一条 NoteOn 才重新发声。
 		eventIndex = 0;
 		// 用 < 而不是 <=：正好落在跳转点的事件要留给第一次 renderChunk 处理
-		while (eventIndex < scheduled.length && scheduled[eventIndex].sample < sample)
+		while (eventIndex < eventsLen && eventSamples[eventIndex] < sample)
 		{
-			switch (scheduled[eventIndex].message)
+			switch (decodeMessage(eventPacked[eventIndex]))
 			{
 				case ProgramChange(channel, program):
 					programs[channel] = program;
@@ -444,7 +533,7 @@ class MidiStream
 		scopeCursor = 0;
 		scopeLength = 0;
 		noiseSeed = 0x1F123BB5;
-		finished = sample >= durationSamples && eventIndex >= scheduled.length;
+		finished = sample >= durationSamples && eventIndex >= eventsLen;
 	}
 
 	/** i=0 最旧，i=scopeLength-1 最新 */
@@ -473,11 +562,12 @@ class MidiStream
 		var renderStart = haxe.Timer.stamp();
 
 		// 先把本块所有事件按真实采样点应用；纯函数式 voiceSample 会正确处理未来 start/release
-		while (eventIndex < scheduled.length && scheduled[eventIndex].sample < end)
+		while (eventIndex < eventsLen && eventSamples[eventIndex] < end)
 		{
-			var ev = scheduled[eventIndex];
-			MidiSynth.applyMessage(ev.message, ev.sample, voices, programs, volumes, bends, activeByKey);
-			switch (ev.message)
+			var evSample = eventSamples[eventIndex];
+			var msg = decodeMessage(eventPacked[eventIndex]);
+			MidiSynth.applyMessage(msg, evSample, voices, programs, volumes, bends, activeByKey);
+			switch (msg)
 			{
 				case NoteOn(_, _, v):
 					if (v > 0)
@@ -485,7 +575,7 @@ class MidiStream
 						playedNoteCount++;
 						npsWindowCount++;
 						// 记录 NoteOn 采样位置用于 NPS 滑窗（不截断，由 advanceNoteWindow 淘汰过期项）
-						noteTimes.push(ev.sample);
+						noteTimes.push(evSample);
 					}
 				default:
 			}
@@ -568,7 +658,7 @@ class MidiStream
 		if (voices.length > peakVoiceCount)
 			peakVoiceCount = voices.length;
 
-		var gain = 0.32 / (1 + voices.length * 0.02);
+		var gain = autoGain ? (0.32 / (1 + voices.length * 0.02)) : fixedGain;
 		for (i in 0...sampleCount)
 		{
 			var limited = mix[i] * gain;
@@ -609,7 +699,7 @@ class MidiStream
 
 		position = end;
 		advanceNoteWindow();
-		if (eventIndex >= scheduled.length && voices.length == 0 && position >= durationSamples)
+		if (eventIndex >= eventsLen && voices.length == 0 && position >= durationSamples)
 			finished = true;
 
 		return out;

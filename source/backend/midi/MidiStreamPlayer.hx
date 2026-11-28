@@ -52,6 +52,7 @@ class MidiStreamPlayer
 	public var activeVoices(get, never):Int;
 	public var voiceLimit(get, never):Int;
 	public var unlimitedVoices(get, set):Bool;
+	public var autoGain(get, set):Bool;
 	public var workerCount(get, never):Int;
 	public var activeWorkers(get, never):Int;
 
@@ -108,21 +109,68 @@ class MidiStreamPlayer
 	var fallbackStartMs:Float = 0;
 	#end
 
-	public function new(song:MidiSong, ?sampleRate:Int = 22050)
+	public function new(?song:MidiSong, ?sampleRate:Int = 22050, ?compactStream:MidiStream)
 	{
-		this.song = song;
 		this.sampleRate = sampleRate < 8000 ? 8000 : sampleRate;
-		stream = new MidiStream(song, this.sampleRate);
-
+		if (compactStream != null)
+		{
+			this.song = null;
+			stream = compactStream;
+		}
+		else
+		{
+			if (song == null)
+				throw "MIDI: 没有可播放的事件";
+			this.song = song;
+			stream = new MidiStream(song, this.sampleRate);
+		}
 	}
 
+	/**
+	 * 从字节创建播放器。
+	 * 走播放专用的紧凑解析路径：不创建 879 万个 MidiEvent/MidiMessage 对象，
+	 * 也不会在 MidiStream 里复制第二份，大型黑乐谱（4.3K）才不会内存耗尽。
+	 */
 	public static function fromBytes(bytes:Bytes, ?sampleRate:Int = 22050, ?name:String):MidiStreamPlayer
 	{
-		var player = new MidiStreamPlayer(MidiParser.parse(bytes), sampleRate);
+		var rate = sampleRate < 8000 ? 8000 : sampleRate;
+		var compact = MidiParser.parseForPlayback(bytes, rate);
+		var stream = MidiStream.fromCompact(compact, rate);
+		var player = new MidiStreamPlayer(null, rate, stream);
 		if (name != null && name.length > 0)
 			player.fileName = name;
 		return player;
 	}
+
+	#if !(lime_openal || (js && html5))
+	/** fallback 平台：把 stream 全量渲染成 WAV（含 44 字节头） */
+	function renderStreamToWav():Bytes
+	{
+		stream.seek(0);
+		var pcm = new haxe.io.BytesOutput();
+		var guard = 0;
+		while (!stream.finished && guard++ < 100000)
+		{
+			var chunk = stream.renderChunk(4096);
+			if (chunk.length == 0)
+				break;
+			pcm.writeBytes(chunk);
+		}
+		var data = pcm.getBytes();
+		var out = Bytes.alloc(44 + data.length);
+		var pos = 0;
+		function putStr(s:String):Void { for (i in 0...s.length) out.set(pos++, s.charCodeAt(i)); }
+		function put32(v:Int):Void { out.set(pos++, v & 0xFF); out.set(pos++, (v >> 8) & 0xFF); out.set(pos++, (v >> 16) & 0xFF); out.set(pos++, (v >> 24) & 0xFF); }
+		function put16(v:Int):Void { out.set(pos++, v & 0xFF); out.set(pos++, (v >> 8) & 0xFF); }
+		putStr("RIFF"); put32(36 + data.length); putStr("WAVE");
+		putStr("fmt "); put32(16); put16(1); put16(1);
+		put32(sampleRate); put32(sampleRate * 2); put16(2); put16(16);
+		putStr("data"); put32(data.length);
+		for (i in 0...data.length) out.set(pos++, data.get(i));
+		stream.seek(0);
+		return out;
+	}
+	#end
 
 	inline function get_progress():Float
 	{
@@ -166,6 +214,17 @@ class MidiStreamPlayer
 		stream.adaptiveVoices = !value;
 		if (value)
 			stream.voiceLimit = MidiSynth.MAX_VOICES;
+		return value;
+	}
+
+	inline function get_autoGain():Bool
+	{
+		return stream.autoGain;
+	}
+
+	inline function set_autoGain(value:Bool):Bool
+	{
+		stream.autoGain = value;
 		return value;
 	}
 
@@ -226,7 +285,8 @@ class MidiStreamPlayer
 		#else
 		if (fallbackSound == null)
 		{
-			var wav = MidiSynth.render(song, sampleRate);
+			// 紧凑路径下 song 为 null：直接从 stream 逐块渲染拼成 WAV
+			var wav = song != null ? MidiSynth.render(song, sampleRate) : renderStreamToWav();
 			fallbackSound = Sound.fromAudioBuffer(AudioBuffer.fromBytes(wav));
 		}
 		channel = fallbackSound.play(fallbackStartMs);

@@ -1,7 +1,6 @@
 {
 	"midi_title": "MIDI PLAYER",
 	"midi_font": "unifont-18.0.01.otf",
-
 	"midi_status_ready": "Ready - no file loaded",
 	"midi_status_playing": "Playing",
 	"midi_status_finished": "Finished",
@@ -12,19 +11,19 @@
 	"midi_status_seek_failed": "Seek failed",
 	"midi_status_load_failed": "Load failed: {$0}",
 	"midi_status_rate_changed": "Sample rate changed",
-
+	"midi_status_gain_changed": "Gain mode changed",
 	"midi_btn_open": "OPEN MIDI",
 	"midi_btn_stop": "STOP",
 	"midi_btn_back": "BACK",
 	"midi_btn_rate": "RATE",
+	"midi_gain_auto": "GAIN: AUTO",
+	"midi_gain_fixed": "GAIN: FIXED",
 	"midi_voices_auto": "VOICES: AUTO",
 	"midi_voices_unlimited": "VOICES: UNLIMITED",
-
-	"midi_hint": "Enter: Open   Space: Stop   Esc: Back   Left-Right: Seek   V: Voices   R: Rate",
+	"midi_hint": "Enter: Open   Space: Stop   Esc: Back   Left-Right: Seek   V: Voices   R: Rate   G: Gain",
 	"midi_label_status": "Status: ",
 	"midi_label_file": "File: ",
 	"midi_file_none": "-",
-
 	"midi_col_nps": "NPS",
 	"midi_col_notes": "NOTES",
 	"midi_col_voices": "VOICES",
@@ -41,7 +40,6 @@
 	"midi_col_fmt_trk": "FMT/TRK",
 	"midi_col_div_evt": "DIV/EVT",
 	"midi_col_fps": "FPS",
-
 	"midi_unit_s": "/s",
 	"midi_unit_ms": "ms",
 	"midi_unit_queued": "queued",

@@ -42,7 +42,7 @@ class MidiSynth
 	}
 
 	/** 默认 22050Hz 单声道：3 分钟 MIDI 的 PCM 约 8MB，HTML5 也能承受。 */
-	public static function render(song:MidiSong, sampleRate:Int = 22050):Bytes
+	public static function render(song:MidiSong, sampleRate:Int = 22050, autoGain:Bool = false):Bytes
 	{
 		if (song == null || song.events == null)
 			throw "MIDI: 没有可渲染的事件";
@@ -133,8 +133,8 @@ class MidiSynth
 				mixed += value;
 			}
 
-			// 声部越多，单声部增益越低，避免黑乐谱叠加爆音
-			var gain = 0.32 / (1 + voices.length * 0.02);
+			// 默认固定增益（播放路径一致）；autoGain 开启时按声部数衰减（旧行为）
+			var gain = autoGain ? (0.32 / (1 + voices.length * 0.02)) : 0.32;
 			var limited = mixed * gain * masterVolume;
 			if (limited > 1.0)
 				limited = 1.0;
