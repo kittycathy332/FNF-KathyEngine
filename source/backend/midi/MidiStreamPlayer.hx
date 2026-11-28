@@ -1,6 +1,7 @@
 package backend.midi;
 
 import haxe.io.Bytes;
+import backend.soundfont.Sf2Bank;
 import flixel.FlxG;
 
 #if lime_openal
@@ -51,10 +52,23 @@ class MidiStreamPlayer
 	public var finished(get, never):Bool;
 	public var activeVoices(get, never):Int;
 	public var voiceLimit(get, never):Int;
+	/** 实际生效的声部上限（采样器模式下会被硬上限压住） */
+	public var effectiveVoiceLimit(get, never):Int;
 	public var unlimitedVoices(get, set):Bool;
 	public var autoGain(get, set):Bool;
 	public var workerCount(get, never):Int;
 	public var activeWorkers(get, never):Int;
+
+	/**
+	 *  采样器音色库。
+	 *  设置后走 SoundFont 采样合成；置 null 退回内置波形合成。
+	 *  必须在 seek / play 之前设置，播放中切换不保证声部一致。
+	 */
+	public var bank(get, set):Sf2Bank;
+	/** 音色库名称，未加载时为空串 */
+	public var bankName(get, never):String;
+	/** 是否正在使用采样器 */
+	public var useSampler(get, never):Bool;
 
 	// ---- 转发自 stream 的统计指标（UI 面板用）----
 	public var totalNotes(get, never):Int;
@@ -204,6 +218,11 @@ class MidiStreamPlayer
 		return stream.voiceLimit;
 	}
 
+	inline function get_effectiveVoiceLimit():Int
+	{
+		return stream.effectiveVoiceLimit;
+	}
+
 	inline function get_unlimitedVoices():Bool
 	{
 		return !stream.adaptiveVoices;
@@ -228,8 +247,7 @@ class MidiStreamPlayer
 		return value;
 	}
 
-	inline function get_workerCount():Int
-	{
+	inline function get_workerCount():Int	{
 		#if cpp
 		return stream.workerCount;
 		#else
@@ -262,6 +280,22 @@ class MidiStreamPlayer
 	inline function get_tracks():Int { return stream.tracks; }
 	inline function get_division():Int { return stream.division; }
 	inline function get_eventCount():Int { return stream.eventCount; }
+
+	inline function get_bank():Sf2Bank { return stream.bank; }
+
+	function set_bank(value:Sf2Bank):Sf2Bank
+	{
+		stream.bank = value;
+		return value;
+	}
+
+	inline function get_bankName():String
+	{
+		var b = stream.bank;
+		return b == null ? "" : b.info.name;
+	}
+
+	inline function get_useSampler():Bool { return stream.useSampler; }
 
 	inline function get_bufferDepth():Int
 	{

@@ -1,6 +1,8 @@
 package backend.midi;
 
 import haxe.io.Bytes;
+import backend.soundfont.Sf2Bank;
+import backend.soundfont.Sf2Synth;
 #if cpp
 import sys.thread.Deque;
 import sys.thread.Semaphore;
@@ -70,6 +72,60 @@ class MidiStream
 
 	/** 当前声部上限；无上限模式下为 MAX_VOICES */
 	public var voiceLimit:Int = MidiSynth.MAX_VOICES;
+
+	/**
+	 *  采样器模式在“自适应”下的声部硬上限（防爆，不是目标值）。
+	 *
+	 *  采样声部每个都要做包络 + 双二阶滤波 + 插值，成本是波形声部的十几倍，
+	 *  自适应又在每块按实测耗时往上加，所以给一个天花板避免它一路涨到不实时。
+	 *  选“无限制”时这个限制完全不生效——那是用户显式接管，按真正无上限跑。
+	 */
+	public var samplerVoiceCeiling:Int = 1024;
+
+	/** 实际生效的声部上限（自适应模式下会被 samplerVoiceCeiling 压住，UI 应显示这个值） */
+	public var effectiveVoiceLimit(get, never):Int;
+
+	function get_effectiveVoiceLimit():Int
+	{
+		// 只有自适应模式才套硬上限；“无限制”就是真的不限，声部全由内存和 CPU 决定
+		if (sampler != null && adaptiveVoices && voiceLimit > samplerVoiceCeiling)
+			return samplerVoiceCeiling;
+		return voiceLimit;
+	}
+
+	/**
+	 *  采样器音色库。设置了 bank 就走 SoundFont 采样合成，
+	 *  为 null 时退回内置的波形合成（MidiSynth）。
+	 *  两条路径互斥：采样声部是有状态的，不能像纯函数那样并行渲染。
+	 */
+	public var bank(get, set):Sf2Bank;
+
+	/** 当前的采样合成器；bank 为 null 时也是 null */
+	public var sampler(default, null):Sf2Synth = null;
+
+	/** 是否处于采样器模式 */
+	public var useSampler(get, never):Bool;
+
+	var soundBank:Sf2Bank = null;
+
+	inline function get_bank():Sf2Bank
+	{
+		return soundBank;
+	}
+
+	function set_bank(value:Sf2Bank):Sf2Bank
+	{
+		soundBank = value;
+		sampler = value == null ? null : new Sf2Synth(value, sampleRate);
+		if (sampler != null)
+			sampler.voiceLimit = get_effectiveVoiceLimit();
+		return value;
+	}
+
+	inline function get_useSampler():Bool
+	{
+		return sampler != null;
+	}
 
 	/** 紧凑事件源：从 MidiEventStream 直接引用（零复制），或与旧路径共用的数组 */
 	var eventSamples:Array<Int> = [];
@@ -412,13 +468,36 @@ class MidiStream
 
 	inline function get_activeVoices():Int
 	{
-		return voices.length;
+		return sampler != null ? sampler.activeVoices : voices.length;
+	}
+
+	/** 采样器模式下的事件分发：通道状态由 Sf2Synth 自己维护 */
+	function applySamplerMessage(msg:MidiMessage, sample:Int):Void
+	{
+		switch (msg)
+		{
+			case NoteOn(channel, note, velocity):
+				if (velocity > 0)
+					sampler.noteOn(channel, note, velocity, sample);
+				else
+					sampler.noteOff(channel, note, sample);
+			case NoteOff(channel, note, _):
+				sampler.noteOff(channel, note, sample);
+			case ProgramChange(channel, program):
+				sampler.programChange(channel, program);
+			case ControlChange(channel, controller, value):
+				sampler.controlChange(channel, controller, value, sample);
+			case PitchBend(channel, value):
+				sampler.pitchBend(channel, value);
+			case Tempo(_) | TimeSignature(_, _) | EndOfTrack:
+				// 时间信息已在预处理阶段处理
+		}
 	}
 
 	function get_totalNotes():Int { return totalNoteCount; }
 	function get_playedNotes():Int { return playedNoteCount; }
 	function get_peakVoices():Int { return peakVoiceCount; }
-	function get_releasedVoices():Int { return releasedVoiceCount; }
+	function get_releasedVoices():Int { return releasedVoiceCount + (sampler != null ? sampler.droppedVoices : 0); }
 	function get_lastRenderMs():Float { return lastRenderTimeMs; }
 	function get_avgRenderMs():Float { return avgRenderTimeMs; }
 	function get_renderCalls():Int { return renderCallCount; }
@@ -507,20 +586,30 @@ class MidiStream
 
 		// 重建跳转点之前的非音符状态（program / volume / bend）；
 		// 跨越跳转点的音符不恢复，下一条 NoteOn 才重新发声。
+		if (sampler != null)
+			sampler.reset();
 		eventIndex = 0;
 		// 用 < 而不是 <=：正好落在跳转点的事件要留给第一次 renderChunk 处理
 		while (eventIndex < eventsLen && eventSamples[eventIndex] < sample)
 		{
-			switch (decodeMessage(eventPacked[eventIndex]))
+			var msg = decodeMessage(eventPacked[eventIndex]);
+			switch (msg)
 			{
 				case ProgramChange(channel, program):
 					programs[channel] = program;
+					if (sampler != null)
+						sampler.programChange(channel, program);
 				case ControlChange(channel, controller, value):
 					if (controller == 7 || controller == 11)
 						volumes[channel] = value / 127.0;
+					if (sampler != null)
+						sampler.controlChange(channel, controller, value, sample);
 				case PitchBend(channel, value):
 					bends[channel] = Math.pow(2, (value / 8192.0) * 2.0 / 12.0);
+					if (sampler != null)
+						sampler.pitchBend(channel, value);
 				case NoteOn(_, _, v):
+					// 跨过跳转点的音符不恢复（与波形路径一致），下一条 NoteOn 才发声
 					if (v > 0)
 						playedNoteCount++;
 				default:
@@ -566,7 +655,10 @@ class MidiStream
 		{
 			var evSample = eventSamples[eventIndex];
 			var msg = decodeMessage(eventPacked[eventIndex]);
-			MidiSynth.applyMessage(msg, evSample, voices, programs, volumes, bends, activeByKey);
+			if (sampler != null)
+				applySamplerMessage(msg, evSample);
+			else
+				MidiSynth.applyMessage(msg, evSample, voices, programs, volumes, bends, activeByKey);
 			switch (msg)
 			{
 				case NoteOn(_, _, v):
@@ -581,15 +673,28 @@ class MidiStream
 			}
 			eventIndex++;
 		}
-		if (voices.length > voiceLimit)
-			voices.splice(0, voices.length - voiceLimit);
+		var limit = get_effectiveVoiceLimit();
+		if (sampler != null)
+		{
+			if (sampler.voiceLimit != limit)
+				sampler.voiceLimit = limit;
+		}
+		else if (voices.length > limit)
+			voices.splice(0, voices.length - limit);
 
 		var mix = new Array<Float>();
 		for (i in 0...sampleCount)
 			mix.push(0.0);
 
+		if (sampler != null)
+		{
+			// 采样声部有状态（滤波器/包络/相位），必须顺序渲染，且每个声部自己推进游标
+			// 先把超出上限的旧声部裁掉：上限可能刚被自适应调低，不裁的话过载永远恢复不了
+			sampler.trimVoices(limit, start);
+			sampler.render(mix, start, sampleCount);
+		}
 		#if cpp
-		if (!disposed && voices.length >= parallelMinVoices)
+		else if (!disposed && voices.length >= parallelMinVoices)
 		{
 			ensureWorkers();
 			if (workers != null)
@@ -630,7 +735,8 @@ class MidiStream
 		else
 			renderRangeInto(start, end, mix, start);
 		#else
-		renderRangeInto(start, end, mix, start);
+		if (sampler == null)
+			renderRangeInto(start, end, mix, start);
 		#end
 
 		// 尾音结束的声部统一回收，每个 chunk 只压缩一次数组
@@ -655,10 +761,11 @@ class MidiStream
 		}
 		if (write < voices.length)
 			voices.splice(write, voices.length - write);
-		if (voices.length > peakVoiceCount)
-			peakVoiceCount = voices.length;
+		var liveVoices = get_activeVoices();
+		if (liveVoices > peakVoiceCount)
+			peakVoiceCount = liveVoices;
 
-		var gain = autoGain ? (0.32 / (1 + voices.length * 0.02)) : fixedGain;
+		var gain = autoGain ? (0.32 / (1 + liveVoices * 0.02)) : fixedGain;
 		for (i in 0...sampleCount)
 		{
 			var limited = mix[i] * gain;
@@ -691,15 +798,24 @@ class MidiStream
 		if (adaptiveVoices)
 		{
 			var budget = sampleCount / sampleRate;
+			var ceiling = sampler != null ? samplerVoiceCeiling : MidiSynth.MAX_VOICES;
 			if (cost > budget * 0.8)
-				voiceLimit = Std.int(Math.max(96, voiceLimit * 0.75));
+			{
+				// 超预算时按超标倍数一次收敛到 70% 预算，避免“每块只降 25%”要十几块才追上
+				var factor = budget / cost * 0.7;
+				if (factor > 0.9)
+					factor = 0.9;
+				if (factor < 0.5)
+					factor = 0.5;
+				voiceLimit = Std.int(Math.max(64, voiceLimit * factor));
+			}
 			else if (cost < budget * 0.4)
-				voiceLimit = Std.int(Math.min(MidiSynth.MAX_VOICES, voiceLimit * 1.25 + 16));
+				voiceLimit = Std.int(Math.min(ceiling, voiceLimit * 1.25 + 16));
 		}
 
 		position = end;
 		advanceNoteWindow();
-		if (eventIndex >= eventsLen && voices.length == 0 && position >= durationSamples)
+		if (eventIndex >= eventsLen && get_activeVoices() == 0 && position >= durationSamples)
 			finished = true;
 
 		return out;

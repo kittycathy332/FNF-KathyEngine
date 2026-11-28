@@ -70,6 +70,18 @@ To be updated...\
 
 ***
 
+### Third-Party Code / 第三方代码
+
+- **MIDI / SoundFont 合成（SF2）**\
+  `source/backend/soundfont/` 下的代码是 **[spessasynth_core](https://github.com/spessasus/spessasynth_core) 4.4.12**
+  的 Haxe 移植与改写版本（SF2 解析、生成器合并、采样声部、音量/调制包络、低通滤波等）。
+  上游版权归原作者 **spessasus** 所有，以 **Apache License 2.0** 授权；
+  本项目中的移植版本同样以 Apache License 2.0 提供。
+  上游源文件对应关系见各 `.hx` 文件头部注释。
+  > The code under `source/backend/soundfont/` is a Haxe port of
+  > [spessasynth_core](https://github.com/spessasus/spessasynth_core) 4.4.12
+  > (Copyright (c) spessasus), licensed under the Apache License 2.0.
+
 ### Psych Engine Mobile Team
 
 | Role             | Contributor |

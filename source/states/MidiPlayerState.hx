@@ -7,6 +7,9 @@ import backend.ClientPrefs;
 import backend.midi.MidiFilePicker;
 import backend.midi.MidiStream;
 import backend.midi.MidiStreamPlayer;
+import backend.midi.MidiSynth;
+import backend.soundfont.Sf2Bank;
+import backend.soundfont.Sf2Reader;
 import flixel.FlxSprite;
 import flixel.text.FlxText;
 import flixel.math.FlxMath;
@@ -79,8 +82,23 @@ class MidiPlayerState extends MusicBeatState
 	var sampleRateBtnText:FlxText;
 	var gainBtnBg:FlxSprite;
 	var gainBtnText:FlxText;
+	var bankBtnBg:FlxSprite;
+	var bankBtnText:FlxText;
 	/** 增益模式状态（player 重建时恢复） */
 	var autoGainEnabled:Bool = false;
+
+	// ---- 音色库 ----
+	/** 已载入的采样器音色库；null 表示用内置波形合成 */
+	var currentBank:Sf2Bank = null;
+	/** 音色库文件名：INAM 里没有可用的名字（GBK 等非 UTF-8 编码）时拿它顶替显示 */
+	var currentBankFileName:String = "";
+	var bankLoading:Bool = false;
+	/** 后台线程解析结果（cpp 下解析 30MB+ 的音色库要几秒，不能占主线程） */
+	var pendingBank:Sf2Bank = null;
+	var pendingBankError:String = null;
+	var pendingBankDone:Bool = false;
+	/** 正在解析的音色库文件名（后台线程只回传解析结果，名字在主线程这一侧记） */
+	var pendingBankFileName:String = "";
 
 	/** 采样率切换档位，索引对应 SAMPLE_RATES */
 	static final SAMPLE_RATES:Array<Int> = [22050, 44100, 48000];
@@ -181,6 +199,10 @@ class MidiPlayerState extends MusicBeatState
 		gainBtnBg = makeButton(FlxG.width * 0.5 + 130, 375, 150, gainLabel());
 		gainBtnText = makeButtonLabel(gainBtnBg, gainLabel());
 
+		// 音色库按钮：未载入时打开 .sf2 选择器，已载入时切回内置合成
+		bankBtnBg = makeButton(FlxG.width * 0.5 + 270, buttonY, 170, bankLabel());
+		bankBtnText = makeButtonLabel(bankBtnBg, bankLabel());
+
 		hintText = new FlxText(0, FlxG.height - 48, 0, tr('midi_hint'), 16);
 		hintText.setFormat(fontPath(), 16, 0xFF666666, CENTER, FlxTextBorderStyle.NONE);
 		hintText.screenCenter(X);
@@ -221,6 +243,8 @@ class MidiPlayerState extends MusicBeatState
 
 		// 进度条与所有文本每帧刷新；数值直接读 stream 的实时状态，
 		// 不依赖 Note 事件回调，因此 NPS/Beat/耗时等能连续变化。
+		if (pendingBankDone)
+			applyLoadedBank();
 		updateProgressVisual(elapsed);
 		updateTextUI();
 
@@ -301,6 +325,15 @@ class MidiPlayerState extends MusicBeatState
 
 		if (buttonHit(backBtnBg))
 			goBack();
+
+		#if desktop
+		if (FlxG.keys.justPressed.B || buttonHit(bankBtnBg))
+		#else
+		if (buttonHit(bankBtnBg))
+		#end
+		{
+			toggleBank();
+		}
 	}
 
 	function toggleVoiceMode():Void
@@ -390,6 +423,8 @@ class MidiPlayerState extends MusicBeatState
 					player = MidiStreamPlayer.fromBytes(bytes, currentSampleRate(), name);
 					player.unlimitedVoices = unlimitedVoices;
 					player.autoGain = autoGainEnabled;
+					if (currentBank != null)
+						player.bank = currentBank;
 					player.play();
 					displayProgress = 0;
 					status = tr('midi_status_playing');
@@ -438,6 +473,9 @@ class MidiPlayerState extends MusicBeatState
 			player = null;
 		}
 		currentBytes = null;
+		// 音色库动辄几十上百 MB，离开界面就释放
+		currentBank = null;
+		pendingBank = null;
 		// 恢复进播放器前停掉的主菜单音乐
 		if (FlxG.sound.music != null && !FlxG.sound.music.playing)
 			FlxG.sound.music.play();
@@ -457,6 +495,149 @@ class MidiPlayerState extends MusicBeatState
 	function gainLabel():String
 	{
 		return autoGainEnabled ? tr('midi_gain_auto') : tr('midi_gain_fixed');
+	}
+
+	// ------------------------------------------------------------ 音色库
+
+	/**
+	 *  音色库显示名。
+	 *
+	 *  优先用库里的 INAM（现代库是 UTF-8，能正常显示中文/日文）；
+	 *  解析器对非 UTF-8 编码（GBK 等）的字段会返回空串——按字节硬转只会在界面上
+	 *  留一排豆腐块，这时改用文件名顶替。
+	 */
+	function bankLabel():String
+	{
+		if (currentBank == null)
+			return tr('midi_bank_builtin');
+		var name = clipText(currentBank.info.name, 16);
+		if (name.length == 0)
+			name = clipText(currentBankFileName, 16);
+		if (name.length == 0)
+			name = tr('midi_bank_unnamed');
+		return name;
+	}
+
+	/** 没载入音色库就打开文件选择器；已载入则切回内置波形合成 */
+	function toggleBank():Void
+	{
+		if (bankLoading)
+			return;
+		if (currentBank != null)
+		{
+			applyBank(null);
+			currentBank = null;
+			currentBankFileName = "";
+			bankBtnText.text = bankLabel();
+			status = tr('midi_status_bank_cleared');
+			updateTextUI();
+			return;
+		}
+
+		bankLoading = true;
+		status = tr('midi_status_bank_loading');
+		updateTextUI();
+		var opened = MidiFilePicker.pick(
+			function(bytes:haxe.io.Bytes, name:String) loadBank(bytes, name),
+			function()
+			{
+				bankLoading = false;
+				status = tr('midi_status_cancelled');
+				updateTextUI();
+			},
+			function()
+			{
+				bankLoading = false;
+				status = tr('midi_status_read_failed');
+				updateTextUI();
+			},
+			// Android 下 null = 所有文件（.sf2 没有标准 MIME）
+			null,
+			"*.sf2;*.sf3",
+			".sf2,.sf3"
+		);
+		if (!opened)
+		{
+			bankLoading = false;
+			updateTextUI();
+		}
+	}
+
+	function loadBank(bytes:haxe.io.Bytes, name:String):Void
+	{
+		pendingBank = null;
+		pendingBankError = null;
+		pendingBankDone = false;
+		pendingBankFileName = name;
+
+		#if cpp
+		// 大音色库解析要几秒，放到后台线程；结果用字段回传，主线程在 update 里取
+		sys.thread.Thread.create(function()
+		{
+			var parsed:Sf2Bank = null;
+			var error:String = null;
+			try
+			{
+				parsed = Sf2Reader.parse(bytes);
+			}
+			catch (e:Dynamic)
+			{
+				error = Std.string(e);
+			}
+			pendingBank = parsed;
+			pendingBankError = error;
+			pendingBankDone = true;
+		});
+		#else
+		try
+		{
+			pendingBank = Sf2Reader.parse(bytes);
+		}
+		catch (e:Dynamic)
+		{
+			pendingBankError = Std.string(e);
+		}
+		pendingBankDone = true;
+		#end
+	}
+
+	function applyLoadedBank():Void
+	{
+		pendingBankDone = false;
+		bankLoading = false;
+		if (pendingBankError != null)
+		{
+			var msg = pendingBankError;
+			pendingBankError = null;
+			if (msg.length > 64)
+				msg = msg.substr(0, 64);
+			status = tr('midi_status_bank_failed', [msg]);
+			updateTextUI();
+			return;
+		}
+
+		currentBank = pendingBank;
+		pendingBank = null;
+		currentBankFileName = pendingBankFileName;
+		pendingBankFileName = "";
+		applyBank(currentBank);
+		bankBtnText.text = bankLabel();
+		status = tr('midi_status_bank_loaded');
+		updateTextUI();
+	}
+
+	/** 把音色库套到当前播放器上，并从原来的位置重新开始（两套合成路径的状态不通用） */
+	function applyBank(bank:Sf2Bank):Void
+	{
+		if (player == null)
+			return;
+		var pos = player.position;
+		var wasPlaying = player.playing;
+		player.bank = bank;
+		player.seek(pos);
+		if (wasPlaying)
+			player.play();
+		lastFinished = false;
 	}
 
 	function toggleGain():Void
@@ -492,6 +673,8 @@ class MidiPlayerState extends MusicBeatState
 				player = MidiStreamPlayer.fromBytes(currentBytes, rate, currentName);
 				player.unlimitedVoices = unlimitedVoices;
 				player.autoGain = autoGainEnabled;
+				if (currentBank != null)
+					player.bank = currentBank;
 				player.seek(savedPos);
 				if (wasPlaying)
 					player.play();
@@ -527,6 +710,38 @@ class MidiPlayerState extends MusicBeatState
 		return w;
 	}
 
+	/**
+	 *  按显示宽度截断（CJK 记 2 格），超长时以 ... 收尾。
+	 *  音色库名 / 文件名都可能很长，FlxText 会自动换行，直接塞进去会把版面撑坏。
+	 */
+	function clipText(s:String, maxCells:Int):String
+	{
+		if (s == null)
+			return "";
+		var start = 0;
+		var end = s.length;
+		while (start < end && s.charCodeAt(start) == 32)
+			start++;
+		while (end > start && s.charCodeAt(end - 1) == 32)
+			end--;
+		if (start > 0 || end < s.length)
+			s = s.substring(start, end);
+		if (displayWidth(s) <= maxCells)
+			return s;
+
+		var w = 0;
+		var i = 0;
+		while (i < s.length)
+		{
+			var cells = displayWidth(s.charAt(i));
+			if (w + cells > maxCells - 3)
+				break;
+			w += cells;
+			i++;
+		}
+		return s.substr(0, i) + '...';
+	}
+
 	/** 像 Word 制表位：把 label 补空格到固定 10 格，数值从同一列开始 */
 	function pad(label:String, value:String):String
 	{
@@ -544,14 +759,15 @@ class MidiPlayerState extends MusicBeatState
 	{
 		statusText.text = tr('midi_label_status') + status;
 		statusText.screenCenter(X);
-		fileText.text = tr('midi_label_file') + (player != null ? player.fileName : tr('midi_file_none'));
+		fileText.text = tr('midi_label_file') + clipText(player != null ? player.fileName : tr('midi_file_none'), 56);
 		fileText.screenCenter(X);
 
 		if (player != null)
 		{
 			var percent = Std.int(player.progress * 100);
 			timeText.text = '${formatTime(player.position)} / ${formatTime(player.duration)}  ($percent%)';
-			var limitLabel = unlimitedVoices ? tr('midi_value_unlimited') : Std.string(player.voiceLimit);
+			var limit = player.effectiveVoiceLimit;
+			var limitLabel = (limit >= MidiSynth.MAX_VOICES) ? tr('midi_value_unlimited') : Std.string(limit);
 
 			var beatInt = Std.int(player.beat);
 			var totalBeatInt = Std.int(player.totalBeats);
@@ -572,6 +788,7 @@ class MidiPlayerState extends MusicBeatState
 				pad(tr('midi_col_workers'), player.activeWorkers + ' / ' + player.workerCount),
 				pad(tr('midi_col_scope'), Std.string(MidiStream.SCOPE_SIZE)),
 				pad(tr('midi_col_render'), Math.round(player.lastRenderMs * 10) / 10 + ' / ' + Math.round(player.avgRenderMs * 10) / 10 + ' ' + tr('midi_unit_ms')),
+				pad(tr('midi_col_bank'), player.useSampler ? bankLabel() : tr('midi_bank_builtin')),
 				pad(tr('midi_col_buffer'), player.bufferDepth + ' ' + tr('midi_unit_queued')),
 				pad(tr('midi_col_parallel'), par + '%'),
 				pad(tr('midi_col_peak_vox'), Std.string(player.peakVoices)),
@@ -598,7 +815,7 @@ class MidiPlayerState extends MusicBeatState
 		// 左右面板垂直居中。按已知行数算而非依赖 text.height，
 		// 因为 FlxText 的 autoHeight 在下一帧才重算，直接用 height 会慢一帧。
 		var leftLines = 6; // NPS/NOTES/VOICES/BEAT/BPM/RATE
-		var rightLines = (player != null) ? 10 : 3;
+		var rightLines = (player != null) ? 11 : 3;
 		leftInfoText.y = (FlxG.height - leftLines * 20) * 0.5;
 		rightInfoText.y = (FlxG.height - rightLines * 20) * 0.5;
 	}
@@ -675,6 +892,8 @@ class MidiPlayerState extends MusicBeatState
 			player.dispose();
 			player = null;
 		}
+		currentBank = null;
+		pendingBank = null;
 		super.destroy();
 	}
 }

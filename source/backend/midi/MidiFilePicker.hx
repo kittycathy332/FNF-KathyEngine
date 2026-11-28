@@ -2,6 +2,7 @@ package backend.midi;
 
 import haxe.io.Bytes;
 import lime.ui.FileDialog;
+import lime.ui.FileDialogType;
 
 /**
  *  跨平台的 MIDI 文件选择器。
@@ -19,14 +20,15 @@ import lime.ui.FileDialog;
  */
 class MidiFilePicker
 {
-	public static function pick(?onPicked:Bytes->String->Void, ?onCancel:Void->Void, ?onError:Void->Void, ?mimeType:String = "audio/midi"):Bool
+	public static function pick(?onPicked:Bytes->String->Void, ?onCancel:Void->Void, ?onError:Void->Void, ?mimeType:String = "audio/midi",
+			?desktopFilter:String = "*.mid;*.midi", ?accept:String = ".mid,.midi,audio/midi,audio/x-midi"):Bool
 	{
 		#if android
 		return pickAndroid(onPicked, onCancel, onError, mimeType);
 		#elseif (js && html5)
-		return pickHtml5(onPicked, onCancel, onError);
+		return pickHtml5(onPicked, onCancel, onError, accept);
 		#elseif desktop
-		return pickDesktop(onPicked, onCancel, onError);
+		return pickDesktop(onPicked, onCancel, onError, desktopFilter);
 		#else
 		if (onError != null) onError();
 		return false;
@@ -49,22 +51,34 @@ class MidiFilePicker
 	#end
 
 	#if desktop
-	static function pickDesktop(onPicked:Bytes->String->Void, onCancel:Void->Void, onError:Void->Void):Bool
+	static function pickDesktop(onPicked:Bytes->String->Void, onCancel:Void->Void, onError:Void->Void, ?filter:String):Bool
 	{
 		var dialog = new FileDialog();
-		dialog.onOpen.add(function(resource:lime.utils.Resource)
+		// 用 browse + onSelect 而不是 open：open 只回传内容，拿不到路径，
+		// 界面上就只能显示固定占位的文件名。browse 给的是完整路径，自己读一次即可。
+		dialog.onSelect.add(function(path:String)
 		{
-			var bytes:Bytes = cast resource;
-			if (onPicked != null) onPicked(bytes, "picked.mid");
+			try
+			{
+				var bytes = sys.io.File.getBytes(path);
+				if (onPicked != null)
+					onPicked(bytes, haxe.io.Path.withoutDirectory(path));
+			}
+			catch (e:Dynamic)
+			{
+				if (onError != null)
+					onError();
+			}
 		});
 		dialog.onCancel.add(function()
 		{
-			if (onCancel != null) onCancel();
+			if (onCancel != null)
+				onCancel();
 		});
 
 		// macOS 的 tiny filedialog 对 filter 支持不稳定，直接不过滤。
-		var filter = #if mac null #else "*.mid;*.midi" #end;
-		var opened = dialog.open(filter, null, "选择 MIDI 文件");
+		var useFilter = #if mac null #else filter #end;
+		var opened = dialog.browse(FileDialogType.OPEN, useFilter, null, "选择文件");
 		if (!opened && onError != null)
 			onError();
 		return opened;
@@ -72,11 +86,11 @@ class MidiFilePicker
 	#end
 
 	#if (js && html5)
-	static function pickHtml5(onPicked:Bytes->String->Void, onCancel:Void->Void, onError:Void->Void):Bool
+	static function pickHtml5(onPicked:Bytes->String->Void, onCancel:Void->Void, onError:Void->Void, ?accept:String):Bool
 	{
 		var input:js.html.InputElement = cast js.Browser.document.createElement("input");
 		input.type = "file";
-		input.accept = ".mid,.midi,audio/midi,audio/x-midi";
+		input.accept = accept == null ? ".mid,.midi,audio/midi,audio/x-midi" : accept;
 		input.style.display = "none";
 		js.Browser.document.body.appendChild(input);
 
