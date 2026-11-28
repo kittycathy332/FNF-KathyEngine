@@ -100,8 +100,12 @@ class MidiPlayerState extends MusicBeatState
 	/** 正在解析的音色库文件名（后台线程只回传解析结果，名字在主线程这一侧记） */
 	var pendingBankFileName:String = "";
 
-	/** 采样率切换档位，索引对应 SAMPLE_RATES */
-	static final SAMPLE_RATES:Array<Int> = [22050, 44100, 48000];
+	/**
+	 *  采样率切换档位，索引对应 SAMPLE_RATES。
+	 *  96k 只是内部过采样：OpenAL / 浏览器混音器最终仍会重采样到设备速率（多为 48k），
+	 *  渲染耗时接近翻倍，所以放在最后、默认不进。
+	 */
+	static final SAMPLE_RATES:Array<Int> = [22050, 44100, 48000, 96000];
 	var sampleRateIndex:Int = 2; // 默认 48000
 
 	override function create():Void

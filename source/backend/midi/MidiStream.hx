@@ -637,15 +637,16 @@ class MidiStream
 	}
 
 	/**
-	 * 产出下一批 PCM（16bit 单声道 little-endian，无 WAV 头）。
-	 * @param sampleCount 想要产出的采样点数；实际返回值长度 = sampleCount * 2
+	 * 产出下一批 PCM（16bit 立体声 little-endian 交织，无 WAV 头）。
+	 * @param sampleCount 想要产出的采样点数（每点包含左右两个声道）；
+	 *        实际返回值长度 = sampleCount * 4
 	 */
 	public function renderChunk(sampleCount:Int):Bytes
 	{
 		if (finished || sampleCount <= 0)
 			return Bytes.alloc(0);
 
-		var out = Bytes.alloc(sampleCount * 2);
+		var out = Bytes.alloc(sampleCount * 4);
 		var start = position;
 		var end = start + sampleCount;
 		var renderStart = haxe.Timer.stamp();
@@ -686,12 +687,24 @@ class MidiStream
 		for (i in 0...sampleCount)
 			mix.push(0.0);
 
+		// 采样器按左右声道分开混音；波形合成没有声像，左右共用同一份（下面的写回循环会
+		// 把同一个 mono 缓冲写到两个声道）
+		var mixL = mix;
+		var mixR = mix;
+
 		if (sampler != null)
 		{
+			mixL = new Array<Float>();
+			mixR = new Array<Float>();
+			for (i in 0...sampleCount)
+			{
+				mixL.push(0.0);
+				mixR.push(0.0);
+			}
 			// 采样声部有状态（滤波器/包络/相位），必须顺序渲染，且每个声部自己推进游标
 			// 先把超出上限的旧声部裁掉：上限可能刚被自适应调低，不裁的话过载永远恢复不了
 			sampler.trimVoices(limit, start);
-			sampler.render(mix, start, sampleCount);
+			sampler.render(mixL, mixR, start, sampleCount);
 		}
 		#if cpp
 		else if (!disposed && voices.length >= parallelMinVoices)
@@ -768,23 +781,33 @@ class MidiStream
 		var gain = autoGain ? (0.32 / (1 + liveVoices * 0.02)) : fixedGain;
 		for (i in 0...sampleCount)
 		{
-			var limited = mix[i] * gain;
-			if (limited > 1.0)
-				limited = 1.0;
-			else if (limited < -1.0)
-				limited = -1.0;
+			var l = mixL[i] * gain;
+			var r = mixR[i] * gain;
+			if (l > 1.0)
+				l = 1.0;
+			else if (l < -1.0)
+				l = -1.0;
+			if (r > 1.0)
+				r = 1.0;
+			else if (r < -1.0)
+				r = -1.0;
 
-			scope[scopeCursor] = limited;
+			scope[scopeCursor] = (l + r) * 0.5;
 			scopeCursor = (scopeCursor + 1) % SCOPE_SIZE;
 			if (scopeLength < SCOPE_SIZE)
 				scopeLength++;
 
-			var pcm = Std.int(limited * 32767);
-			if (pcm < 0)
-				pcm += 65536;
-			var offset = i * 2;
-			out.set(offset, pcm & 0xFF);
-			out.set(offset + 1, (pcm >> 8) & 0xFF);
+			var pl = Std.int(l * 32767);
+			if (pl < 0)
+				pl += 65536;
+			var pr = Std.int(r * 32767);
+			if (pr < 0)
+				pr += 65536;
+			var offset = i * 4;
+			out.set(offset, pl & 0xFF);
+			out.set(offset + 1, (pl >> 8) & 0xFF);
+			out.set(offset + 2, pr & 0xFF);
+			out.set(offset + 3, (pr >> 8) & 0xFF);
 		}
 
 		var cost = haxe.Timer.stamp() - renderStart;

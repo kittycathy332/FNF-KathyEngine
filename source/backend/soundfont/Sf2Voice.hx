@@ -152,8 +152,11 @@ class Sf2Voice
 	public var ampGain:Float = 1;
 	/** 通道音量 / 表情带来的增益，控制器变化时更新 */
 	public var chanGain:Float = 1;
-	/** 单声道下混的声像衰减 */
-	public var panGain:Float = 1;
+	/** 左 / 右声道的声像增益（等功率，pan=0 时各 0.707） */
+	public var panL:Float = 0.70710678;
+	public var panR:Float = 0.70710678;
+	/** 音色自带的声像（-500..500），CC10 变化时要以它为基准重算 */
+	public var basePan:Float = 0;
 
 	// ---- 采样播放 ----
 	var data:Vector<Int>;
@@ -536,12 +539,12 @@ class Sf2Voice
 	}
 
 	/**
-	 *  把本声部叠加进混音缓冲。
-	 *  @param out 输出缓冲，[0, count) 对应绝对采样点 [blockStart, blockStart+count)
+	 *  把本声部按左右声道叠加进混音缓冲。
+	 *  @param outL / outR 左右声道输出缓冲，[0, count) 对应绝对采样点 [blockStart, blockStart+count)
 	 *  @param blockStart 本块起点的绝对采样点
 	 *  @return 声部是否还需要继续渲染
 	 */
-	public function render(out:Array<Float>, blockStart:Int, count:Int):Bool
+	public function render(outL:Array<Float>, outR:Array<Float>, blockStart:Int, count:Int):Bool
 	{
 		if (!active)
 			return false;
@@ -564,7 +567,9 @@ class Sf2Voice
 		var lp = looping;
 		var alt = altLoop;
 		var turnPoint = turn;
-		var gain = ampGain * chanGain * panGain;
+		var gain = ampGain * chanGain;
+		var gl = gain * panL;
+		var gr = gain * panR;
 		var envt = envTime;
 		var t0 = blockStart;
 		var relPending = releaseStart >= 0 && !inRelease;
@@ -682,7 +687,9 @@ class Sf2Voice
 				value = y;
 			}
 
-			out[i] += value * env * gain;
+			var sample = value * env;
+			outL[i] += sample * gl;
+			outR[i] += sample * gr;
 			cur += st;
 			i++;
 		}

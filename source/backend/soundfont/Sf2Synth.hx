@@ -38,9 +38,14 @@ class Sf2Synth
 	public var voiceLimit:Int = 512;
 	/** 因为超出上限被丢弃 / 强制收尾的声部累计数（UI 统计用） */
 	public var droppedVoices:Int = 0;
-	/** 总增益，外部可调。采样本身按 -96dB 满量程标定，直接叠加会比波形合成轻很多，
-	 *  这里给一个和波形路径大致齐平的补偿（约 +8dB）。 */
-	public var masterGain:Float = 2.5;
+	/**
+	 *  总增益。由音色库自身的平均衰减现算（见 calibrateGain），外部仍可覆盖。
+	 *
+	 *  采样本身按满量程标定，但 GM 音色库普遍把每个乐器的 initialAttenuation
+	 *  设到 300~400（EMU8000 单位，×0.4 后约 12~16 dB）给整首曲子留混音余量，
+	 *  按文件值直出就比内置波形合成轻十几 dB。这里把这段余量补回来。
+	 */
+	public var masterGain:Float = 1;
 
 	public var activeVoices(get, never):Int;
 
@@ -66,6 +71,7 @@ class Sf2Synth
 		this.sampleRate = sampleRate < 8000 ? 8000 : sampleRate;
 		Gen.ensureLimits();
 		Sf2Voice.ensureTables();
+		masterGain = calibrateGain();
 		for (i in 0...16)
 		{
 			programs.push(0);
@@ -79,6 +85,66 @@ class Sf2Synth
 			sustainDown.push(false);
 			channelGain.push(1.0);
 		}
+	}
+
+	/**
+	 *  按音色库的实际响度校准补偿增益。
+	 *
+	 *  直接按文件值播放时，不同音色库能差出 15~20 dB：GM 库普遍把
+	 *  initialAttenuation 设到 300~400（EMU8000 单位，约 12~16 dB）给整首曲子
+	 *  留混音余量，另一些库则把采样直接拉到满量程、衰减为 0。
+	 *  所以这里不套固定系数，而是抽查一批旋律预设，算出“中央 C、力度 100”
+	 *  这个音真正会发出的电平（该音命中的**全部**区域相加，和渲染时一致），
+	 *  取中位数后反推增益，让各种库的单音峰值都落在同一档。
+	 *
+	 *  只扫每个采样开头的一小段，不建解码缓存（见 Sf2Sample.peakIn）。
+	 */
+	function calibrateGain():Float
+	{
+		/** 单音峰值目标（混音前、未乘 fixedGain）。留一点余量，宁可略低于波形路径也不要削波 */
+		var target = 0.6;
+		var levels:Array<Float> = [];
+		var velCb = Sf2Voice.valueToAttenCb(100);
+
+		for (p in bank.presets)
+		{
+			if (p.bankMSB == 128 || p.isGMGSDrum)
+				continue;
+			var zones = bank.getZones(p, 60, 100);
+			if (zones.length == 0)
+				continue;
+			var levelL = 0.0;
+			var levelR = 0.0;
+			for (z in zones)
+			{
+				var peak = z.sample.peakIn(16384) / 32768.0;
+				if (peak <= 0)
+					continue;
+				var atten = Gen.orDefault(z.gens, Gen.INITIAL_ATTENUATION) + velCb;
+				var pan = Gen.orDefault(z.gens, Gen.PAN);
+				var g = peak * Math.pow(10, -atten / 200);
+				var theta = (pan + 500) * (Math.PI / 2000);
+				levelL += g * Math.cos(theta);
+				levelR += g * Math.sin(theta);
+			}
+			var level = levelL > levelR ? levelL : levelR;
+			if (level <= 0)
+				continue;
+			levels.push(level);
+			if (levels.length >= 64)
+				break;
+		}
+
+		if (levels.length == 0)
+			return 2.5;
+		levels.sort(function(a, b) return a < b ? -1 : (a > b ? 1 : 0));
+		var median = levels[Std.int(levels.length / 2)];
+		var gain = target / median;
+		if (gain < 1)
+			gain = 1;
+		if (gain > 32)
+			gain = 32;
+		return gain;
 	}
 
 	// ---------------------------------------------------------- 通道事件
@@ -108,6 +174,7 @@ class Sf2Synth
 				updateChannelGain(channel);
 			case 10:
 				ccPan[channel] = value;
+				updateChannelPan(channel);
 			case 64:
 				var down = value >= 64;
 				if (sustainDown[channel] && !down)
@@ -124,6 +191,7 @@ class Sf2Synth
 				sustainDown[channel] = false;
 				updateChannelGain(channel);
 				updateChannelBend(channel);
+				updateChannelPan(channel);
 			default:
 		}
 	}
@@ -177,11 +245,10 @@ class Sf2Synth
 			v.exclusiveClass = Gen.orDefault(z.gens, Gen.EXCLUSIVE_CLASS);
 			v.chanGain = channelGain[channel] * masterGain;
 			v.tuneRatio = currentBendRatio(channel);
-			// 单声道下混：声像偏移一半就衰减一半。
-			// GM 音色库普遍把同一个乐器拆成硬左 / 硬右两层，两层相加正好等于
-			// 一个居中单层，不会因为下混白涨 3dB。
-			var pan = Gen.orDefault(z.gens, Gen.PAN);
-			v.panGain = 1.0 - 0.5 * Math.abs(pan) / 500.0;
+			// GM 音色库把同一乐器拆成硬左 / 硬右两层，立体声输出下正好各占一边；
+			// 这里再叠加通道 CC10 的声像偏移。
+			v.basePan = Gen.orDefault(z.gens, Gen.PAN);
+			applyPan(v, ccPan[channel]);
 			voices.push(v);
 		}
 	}
@@ -290,11 +357,11 @@ class Sf2Synth
 	}
 
 	/**
-	 *  把本块所有声部叠加进 out。
-	 *  @param out 长度 >= count 的混音缓冲
+	 *  把本块所有声部叠加进左右声道缓冲。
+	 *  @param outL / outR 长度 >= count 的混音缓冲
 	 *  @param blockStart 本块起点对应的绝对采样点
 	 */
-	public function render(out:Array<Float>, blockStart:Int, count:Int):Void
+	public function render(outL:Array<Float>, outR:Array<Float>, blockStart:Int, count:Int):Void
 	{
 		if (voices.length == 0)
 			return;
@@ -305,7 +372,7 @@ class Sf2Synth
 			var v = voices[i];
 			if (!v.active)
 				continue;
-			if (v.render(out, blockStart, count))
+			if (v.render(outL, outR, blockStart, count))
 			{
 				if (write != i)
 					voices[write] = v;
@@ -343,6 +410,28 @@ class Sf2Synth
 		for (v in voices)
 			if (v.active && v.channel == channel)
 				v.tuneRatio = ratio;
+	}
+
+	/** CC10：把通道声像叠加到音色自带声像上，重算左右增益 */
+	function updateChannelPan(channel:Int):Void
+	{
+		var cc = ccPan[channel];
+		for (v in voices)
+			if (v.active && v.channel == channel)
+				applyPan(v, cc);
+	}
+
+	/** 等功率声像：pan=0 时左右各 0.707（-3dB），硬左 / 硬右时只有一侧 */
+	static function applyPan(v:Sf2Voice, cc:Int):Void
+	{
+		var pan = v.basePan + (cc - 64) * (500.0 / 64);
+		if (pan < -500)
+			pan = -500;
+		else if (pan > 500)
+			pan = 500;
+		var theta = (pan + 500) * (Math.PI / 2000);
+		v.panL = Math.cos(theta);
+		v.panR = Math.sin(theta);
 	}
 
 	function releaseHeldVoices(channel:Int, sample:Int):Void

@@ -177,8 +177,8 @@ class MidiStreamPlayer
 		function put32(v:Int):Void { out.set(pos++, v & 0xFF); out.set(pos++, (v >> 8) & 0xFF); out.set(pos++, (v >> 16) & 0xFF); out.set(pos++, (v >> 24) & 0xFF); }
 		function put16(v:Int):Void { out.set(pos++, v & 0xFF); out.set(pos++, (v >> 8) & 0xFF); }
 		putStr("RIFF"); put32(36 + data.length); putStr("WAVE");
-		putStr("fmt "); put32(16); put16(1); put16(1);
-		put32(sampleRate); put32(sampleRate * 2); put16(2); put16(16);
+		putStr("fmt "); put32(16); put16(1); put16(2);
+		put32(sampleRate); put32(sampleRate * 4); put16(4); put16(16);
 		putStr("data"); put32(data.length);
 		for (i in 0...data.length) out.set(pos++, data.get(i));
 		stream.seek(0);
@@ -516,7 +516,7 @@ class MidiStreamPlayer
 		var view = new UInt8Array(bytes.length);
 		for (i in 0...bytes.length)
 			view[i] = bytes.get(i);
-		AL.bufferData(buffer, AL.FORMAT_MONO16, view, view.length, sampleRate);
+		AL.bufferData(buffer, AL.FORMAT_STEREO16, view, view.length, sampleRate);
 		return true;
 	}
 
@@ -601,14 +601,19 @@ class MidiStreamPlayer
 			if (bytes.length == 0)
 				break;
 
-			var buffer = audioCtx.createBuffer(1, CHUNK_SAMPLES, sampleRate);
-			var channel = buffer.getChannelData(0);
+			var buffer = audioCtx.createBuffer(2, CHUNK_SAMPLES, sampleRate);
+			var left = buffer.getChannelData(0);
+			var right = buffer.getChannelData(1);
 			for (i in 0...CHUNK_SAMPLES)
 			{
-				var value = bytes.get(i * 2) | (bytes.get(i * 2 + 1) << 8);
-				if (value >= 32768)
-					value -= 65536;
-				channel[i] = value / 32768.0;
+				var l = bytes.get(i * 4) | (bytes.get(i * 4 + 1) << 8);
+				if (l >= 32768)
+					l -= 65536;
+				var r = bytes.get(i * 4 + 2) | (bytes.get(i * 4 + 3) << 8);
+				if (r >= 32768)
+					r -= 65536;
+				left[i] = l / 32768.0;
+				right[i] = r / 32768.0;
 			}
 
 			var node = audioCtx.createBufferSource();

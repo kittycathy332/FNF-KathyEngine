@@ -76,6 +76,38 @@ class Sf2Sample
 	}
 
 	/**
+	 *  估算开头 window 个采样点的峰值（0..32767）。
+	 *
+	 *  给“按音色库响度校准增益”用：不建解码缓存，直接从 smpl 池里读字节，
+	 *  几十个采样扫下来也就几毫秒，Android 上也不会因为临时分配几十 MB 被回收。
+	 */
+	public function peakIn(window:Int):Int
+	{
+		if (compressed)
+			return 0;
+		var n = length;
+		if (n <= 0)
+			return 0;
+		if (window > 0 && window < n)
+			n = window;
+		if (poolOffset + n * 2 > pool.length)
+			n = (pool.length - poolOffset) >> 1;
+		var best = 0;
+		var o = poolOffset;
+		for (i in 0...n)
+		{
+			var v = pool.get(o) | (pool.get(o + 1) << 8);
+			if (v > 32767)
+				v -= 65536;
+			var a = v < 0 ? -v : v;
+			if (a > best)
+				best = a;
+			o += 2;
+		}
+		return best;
+	}
+
+	/**
 	 *  解码采样为 16bit 整数（-32768..32767）。重复调用只解一次。
 	 *
 	 *  这里刻意不用 Float 存：hxcpp 的 Float 是 double，等于把音色库的内存放大四倍，
