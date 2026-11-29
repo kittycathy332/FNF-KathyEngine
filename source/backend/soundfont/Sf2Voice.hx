@@ -586,6 +586,22 @@ class Sf2Voice
 		// 包络进入稳态（decay 走完、未释放）后电平恒定，不必每采样判断阶段
 		var steady = !inRelease && envt >= decayEnd;
 		var susGain = sustainGain;
+		// 包络各阶段边界也提到局部变量：每采样都从 this 上读一次是纯浪费
+		var dlyEnd = delayEnd;
+		var aEnd = attackEnd;
+		var aDur = attackDur;
+		var hEnd = holdEnd;
+		var dEnd = decayEnd;
+		var dDur = decayDur;
+		var sCb = sustainCb;
+
+		// cpp 上直接拿裸指针写混音缓冲：Array<Float> 每个采样要做一次边界检查
+		// 和两次智能指针引用计数增减，几万声部时这部分开销很可观。
+		// 缓冲在渲染期间不会被重新分配，指针始终有效。
+		#if cpp
+		var pL = cpp.NativeArray.address(outL, 0);
+		var pR = cpp.NativeArray.address(outR, 0);
+		#end
 
 		while (i < count)
 		{
@@ -625,16 +641,16 @@ class Sf2Voice
 				}
 				env = cbToGain(cb);
 			}
-			else if (envt < delayEnd)
+			else if (envt < dlyEnd)
 				env = 0;
-			else if (envt < attackEnd)
-				env = (envt - delayEnd) / attackDur;
-			else if (envt < holdEnd)
+			else if (envt < aEnd)
+				env = (envt - dlyEnd) / aDur;
+			else if (envt < hEnd)
 				env = 1;
-			else if (envt < decayEnd)
-				env = cbToGain((1 - (decayEnd - envt) / decayDur) * sustainCb);
+			else if (envt < dEnd)
+				env = cbToGain((1 - (dEnd - envt) / dDur) * sCb);
 			else
-				env = sustainGain;
+				env = susGain;
 
 			// ---- 采样取值 ----
 			if (m == 2 && !inRelease)
@@ -649,8 +665,9 @@ class Sf2Voice
 			{
 				while (cur >= le)
 					cur -= ll;
-				var idx = Std.int(cur);
-				var nxt = idx + 1;
+				var ci = Std.int(cur);
+				var idx = ci;
+				var nxt = ci + 1;
 				if (nxt >= le)
 					nxt -= ll;
 				if (alt)
@@ -668,7 +685,7 @@ class Sf2Voice
 					nxt = 0;
 				else if (nxt >= n)
 					nxt = n - 1;
-				var frac = cur - Std.int(cur);
+				var frac = cur - ci;
 				var a0 = d[idx];
 				var a1 = d[nxt];
 				value = a0 + (a1 - a0) * frac;
@@ -702,8 +719,13 @@ class Sf2Voice
 			}
 
 			var sample = value * env;
+			#if cpp
+			pL[i] += sample * gl;
+			pR[i] += sample * gr;
+			#else
 			outL[i] += sample * gl;
 			outR[i] += sample * gr;
+			#end
 			cur += st;
 			i++;
 		}

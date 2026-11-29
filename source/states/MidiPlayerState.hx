@@ -60,6 +60,7 @@ class MidiPlayerState extends MusicBeatState
 	var leftInfoText:FlxText;
 	var rightInfoText:FlxText;
 	var hintText:FlxText;
+	var poweredText:FlxText;
 
 	var progressBg:FlxSprite;
 	var progressFill:FlxSprite;
@@ -255,6 +256,13 @@ class MidiPlayerState extends MusicBeatState
 		hintText.screenCenter(X);
 		hintText.scrollFactor.set();
 		add(hintText);
+
+		// 右下角第三方署名：SF2 采样合成引擎是 spessasynth_core 的 Haxe 移植。
+		// 24px Furore，宽度自适应，位置由 updateTextUI 每帧贴到右下角。
+		poweredText = new FlxText(0, 0, 0, '', 24);
+		poweredText.setFormat(Paths.font('Furore-2.otf'), 24, 0xFF5A5A70, LEFT, FlxTextBorderStyle.NONE);
+		poweredText.scrollFactor.set();
+		add(poweredText);
 
 		updateTextUI();
 		drawWave();
@@ -871,6 +879,16 @@ class MidiPlayerState extends MusicBeatState
 		statusText.screenCenter(X);
 		fileText.text = tr('midi_label_file') + clipText(player != null ? player.fileName : tr('midi_file_none'), 56);
 		fileText.screenCenter(X);
+
+		// 署名：用音色库时是 SpessaSynth 采样引擎；内置波形合成是 KathyEngine 自己的实现，
+		// 两个分支都标出来，不再隐藏。
+		var credit = (player != null && player.useSampler) ? 'Powered by SpessaSynth' : 'Powered by KathyEngine';
+		if (poweredText.text != credit)
+			poweredText.text = credit;
+		// 每帧贴右下角：FlxText 的 width 要等下一次刷新才更新，直接用文本域实测尺寸定位，
+		// 避免文案刚变化那一帧按旧宽度算坐标、把字顶出屏幕
+		poweredText.x = FlxG.width - poweredText.textField.textWidth - 12;
+		poweredText.y = FlxG.height - poweredText.textField.textHeight - 10;
 
 		if (player != null)
 		{

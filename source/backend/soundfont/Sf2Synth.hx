@@ -500,6 +500,19 @@ class Sf2Synth
 	public var parallelBlocks(default, null):Int = 0;
 	public var serialBlocks(default, null):Int = 0;
 
+	/** 每个 worker 收到本块任务的时间戳，用来量“唤醒延迟” */
+	var wakeStamp:Array<Float> = [];
+	/** 唤醒延迟滑动平均（ms） */
+	var wakeAvgMs:Float = 0;
+	/**
+	 *  并行度上限，0 = 不限制。
+	 *
+	 *  唤醒 31 个线程不是免费的：在负载重、开了省电策略或跑在虚拟机里的机器上，
+	 *  一次唤醒要几毫秒，31 个就是上百毫秒——这时多给 worker 只会更慢。
+	 *  所以按实测唤醒延迟自动下调并行度，负载恢复后再逐步加回去。
+	 */
+	var kCap:Int = 0;
+
 	function workerLoop(id:Int):Void
 	{
 		while (true)
@@ -507,6 +520,7 @@ class Sf2Synth
 			workerSem[id].acquire();
 			if (poolStopped)
 				break;
+			wakeStamp[id] = haxe.Timer.stamp();
 			var bl = shardL[id];
 			var br = shardR[id];
 			var to = shardTo[id];
@@ -587,6 +601,7 @@ class Sf2Synth
 			shardR.push([]);
 			// 信号量必须先于线程建好：线程一启动就会 acquire 它
 			workerSem.push(new Semaphore(0));
+			wakeStamp.push(0.0);
 			poolThreads.push(Thread.create(function() workerLoop(id)));
 		}
 	}
@@ -658,6 +673,9 @@ class Sf2Synth
 		// 音频回调里创建线程/分配缓冲会让这一块超时，OpenAL 队列见底 → 卡顿/丢音。
 		if (k > poolThreads.length)
 			k = poolThreads.length;
+		// 唤醒延迟过高时压下来的并行度上限（见 kCap 注释）
+		if (kCap > 0 && k > kCap)
+			k = kCap;
 		activeWorkers = k;
 
 		// 注意：缓冲必须按“每个 worker”单独检查是否够长。
@@ -701,10 +719,31 @@ class Sf2Synth
 		jobBlockStart = blockStart;
 		jobSamples = count;
 		// 精确唤醒 0..k-1 号 worker（共享信号量会唤醒任意 k 个，见 workerSem 注释）
+		var tRelease = haxe.Timer.stamp();
 		for (w in 0...k)
 			workerSem[w].release();
 		for (w in 0...k)
 			jobDone.acquire();
+
+		// 量一次“从发出任务到 worker 真正开跑”的延迟：负载重 / 虚拟机 / 省电策略下
+		// 这个值可以到几毫秒，31 个 worker 叠起来就是上百毫秒，比干活本身还贵。
+		var maxLat = 0.0;
+		for (w in 0...k)
+		{
+			var lat = (wakeStamp[w] - tRelease) * 1000;
+			if (lat > maxLat)
+				maxLat = lat;
+		}
+		wakeAvgMs = wakeAvgMs <= 0 ? maxLat : wakeAvgMs * 0.85 + maxLat * 0.15;
+		if (wakeAvgMs > 2.0 && k > 2)
+			kCap = Std.int(Math.max(2, k * 0.75));
+		else if (wakeAvgMs < 0.4 && kCap > 0)
+		{
+			// 延迟恢复后一步步放开，避免来回震荡
+			kCap++;
+			if (kCap >= poolThreads.length)
+				kCap = 0;
+		}
 
 		for (w in 0...k)
 		{
