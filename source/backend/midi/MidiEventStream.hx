@@ -39,6 +39,9 @@ class MidiEventStream
 	public var division:Int = 480;
 	public var durationSamples:Int = 0;
 	public var totalNotes:Int = 0;
+	/** 文件头里的 SMF format 与轨道数（UI 显示用） */
+	public var format:Int = 0;
+	public var tracks:Int = 0;
 
 	/** tempo map：变化点的采样位置 / beat / 微秒每拍 */
 	public var tempoSamples:Array<Int>;

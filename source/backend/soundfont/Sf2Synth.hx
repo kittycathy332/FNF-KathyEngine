@@ -1,5 +1,11 @@
 package backend.soundfont;
 
+#if cpp
+import sys.thread.Mutex;
+import sys.thread.Semaphore;
+import sys.thread.Thread;
+#end
+
 /**
  *  SoundFont 采样合成器。
  *
@@ -38,6 +44,8 @@ class Sf2Synth
 	public var voiceLimit:Int = 512;
 	/** 因为超出上限被丢弃 / 强制收尾的声部累计数（UI 统计用） */
 	public var droppedVoices:Int = 0;
+	/** 正常走完包络、自然结束的声部累计数（UI「已回收」用） */
+	public var endedVoices:Int = 0;
 	/**
 	 *  总增益。由音色库自身的平均衰减现算（见 calibrateGain），外部仍可覆盖。
 	 *
@@ -85,6 +93,11 @@ class Sf2Synth
 			sustainDown.push(false);
 			channelGain.push(1.0);
 		}
+		#if cpp
+		// 构造发生在 UI 线程（加载音色库时），在这里把并行池铺好、缓冲分配好。
+		// 绝不能等到音频回调里第一次需要并行时再创建线程（见 prepareWorkers 注释）。
+		prepareWorkers();
+		#end
 	}
 
 	/**
@@ -293,6 +306,26 @@ class Sf2Synth
 	/** 回到初始状态（seek / 重播时调用），已在发声的声部全部丢弃 */
 	public function reset():Void
 	{
+		#if cpp
+		// 与渲染互斥：清空 voices 若发生在 worker 遍历中途，worker 会读到 null
+		voiceLock.acquire();
+		try
+		{
+			doReset();
+		}
+		catch (e:Dynamic)
+		{
+			voiceLock.release();
+			throw e;
+		}
+		voiceLock.release();
+		#else
+		doReset();
+		#end
+	}
+
+	function doReset():Void
+	{
 		voices = [];
 		for (i in 0...16)
 		{
@@ -353,7 +386,10 @@ class Sf2Synth
 			voices[write++] = v;
 		}
 		if (write < n)
+		{
+			endedVoices += n - write;
 			voices.splice(write, n - write);
+		}
 	}
 
 	/**
@@ -363,8 +399,42 @@ class Sf2Synth
 	 */
 	public function render(outL:Array<Float>, outR:Array<Float>, blockStart:Int, count:Int):Void
 	{
+		#if cpp
+		// 渲染在音频线程，seek / 换音色库在 UI 线程：reset() 会把 voices 换成空数组，
+		// 若正好落在 worker 遍历中途，worker 会读到 null（数组越界返回 null）。
+		// 用一把锁把“渲染”与“结构性修改”隔开；锁只在渲染期间持有，代价是一个块。
+		voiceLock.acquire();
+		try
+		{
+			doRender(outL, outR, blockStart, count);
+		}
+		catch (e:Dynamic)
+		{
+			voiceLock.release();
+			throw e;
+		}
+		voiceLock.release();
+		#else
+		doRender(outL, outR, blockStart, count);
+		#end
+	}
+
+	function doRender(outL:Array<Float>, outR:Array<Float>, blockStart:Int, count:Int):Void
+	{
 		if (voices.length == 0)
 			return;
+		#if cpp
+		// 声部之间完全独立（游标、包络、滤波状态都在各自对象里），所以可以按声部切片
+		// 分给多个线程，最后把各自的混音缓冲相加。多核是这个量级唯一能拉回实时的办法。
+		if (parallelVoices && voices.length >= parallelMinVoices && count <= MAX_PARALLEL_BLOCK && poolThreads.length > 0)
+		{
+			renderParallel(outL, outR, blockStart, count);
+			return;
+		}
+		#end
+		#if cpp
+		serialBlocks++;
+		#end
 		var write = 0;
 		var n = voices.length;
 		for (i in 0...n)
@@ -380,8 +450,309 @@ class Sf2Synth
 			}
 		}
 		if (write < n)
+		{
+			endedVoices += n - write;
 			voices.splice(write, n - write);
+		}
 	}
+
+	// ---------------------------------------------------------- 并行渲染
+
+	#if cpp
+	/** 并行渲染采样声部 */
+	public var parallelVoices:Bool = true;
+	/** 低于这个声部数走串行，避免线程唤醒开销反而更慢 */
+	public var parallelMinVoices:Int = 256;
+	/** worker 数，0 = 按设备逻辑线程数自动（减掉主线程） */
+	public var workerCount:Int = 0;
+	/** 硬上限，0 = 跟随设备（不再固定 8，多核要榨干） */
+	public var maxWorkers:Int = 0;
+	/** 每个 worker 至少分到这么多声部才开线程，否则唤醒开销大于收益 */
+	public var minVoicesPerWorker:Int = 32;
+	/** 单块采样数上限，超过就不并行（缓冲按块分配） */
+	static inline var MAX_PARALLEL_BLOCK:Int = 8192;
+
+	var poolThreads:Array<Thread> = [];
+	/**
+	 *  每个 worker 一个启动信号量。
+	 *
+	 *  不能用“一个共享信号量 + release k 次”：操作系统唤醒的是任意 k 个等待线程，
+	 *  而不是 id 为 0..k-1 的那 k 个。池比 k 大时（声部从高峰回落后 k 会变小），
+	 *  被唤醒的可能是 id >= k 的线程，它们会拿上一块的旧分片去混音；而真正该跑的
+	 *  0..k-1 号线程根本没醒，它们的缓冲已被主线程清零 → 这些声部整块静音。
+	 *  听感就是“线程数一变就随机掉音/卡顿”。按 worker 单独发信号才能精确唤醒。
+	 */
+	var workerSem:Array<Semaphore> = [];
+	var jobDone:Semaphore = null;
+	var shardFrom:Array<Int> = [];
+	var shardTo:Array<Int> = [];
+	var shardL:Array<Array<Float>> = [];
+	var shardR:Array<Array<Float>> = [];
+	var scratchCount:Int = 0;
+	var poolStopped:Bool = false;
+	/** 保护 voices 结构：渲染（音频线程）与 reset / 换库（UI 线程）互斥 */
+	var voiceLock:Mutex = new Mutex();	var exitSem:Semaphore = null;
+	var jobBlockStart:Int = 0;
+	var jobSamples:Int = 0;
+	/** 上次并行渲染实际用的 worker 数（UI / 日志用） */
+	public var activeWorkers(default, null):Int = 0;
+	/** 走并行 / 串行渲染的块数累计，用来确认并行是否真的生效 */
+	public var parallelBlocks(default, null):Int = 0;
+	public var serialBlocks(default, null):Int = 0;
+
+	function workerLoop(id:Int):Void
+	{
+		while (true)
+		{
+			workerSem[id].acquire();
+			if (poolStopped)
+				break;
+			var bl = shardL[id];
+			var br = shardR[id];
+			var to = shardTo[id];
+			var begin = shardFrom[id];
+			var bs = jobBlockStart;
+			var n = jobSamples;
+			// 无论如何都要 release：worker 里抛异常而没发完成信号的话，
+			// 主线程会永远阻塞在 jobDone 上（表现为整个游戏卡死）
+			try
+			{
+				for (i in begin...to)
+				{
+					var v = voices[i];
+					// 兜底：数组在极端情况下被换掉时宁可少混一个声部，也不要抛到线程外
+					if (v == null)
+						break;
+					if (v.active)
+						v.render(bl, br, bs, n);
+				}
+			}
+			catch (e:Dynamic)
+			{
+				trace('Sf2Synth worker $id failed: $e');
+			}
+			jobDone.release();
+		}
+		if (exitSem != null)
+			exitSem.release();
+	}
+
+	static var coreCache:Int = 0;
+
+	/** 逻辑核数（Windows 读环境变量，其它平台读 /proc/cpuinfo），失败时给 4 */
+	static function detectCores():Int
+	{
+		if (coreCache > 0)
+			return coreCache;
+		#if windows
+		var env = Sys.getEnv("NUMBER_OF_PROCESSORS");
+		if (env != null && env.length > 0)
+		{
+			var n = Std.parseInt(env);
+			if (n > 0)
+			{
+				coreCache = n;
+				return n;
+			}
+		}
+		#else
+		try
+		{
+			var n = 0;
+			for (line in sys.io.File.getContent("/proc/cpuinfo").split("\n"))
+				if (line.indexOf("processor") == 0)
+					n++;
+			if (n > 0)
+			{
+				coreCache = n;
+				return n;
+			}
+		}
+		catch (e:Dynamic) {}
+		#end
+		coreCache = 4;
+		return 4;
+	}
+
+	function ensurePool(target:Int):Void
+	{
+		if (jobDone == null)
+			jobDone = new Semaphore(0);
+		while (poolThreads.length < target)
+		{
+			var id = poolThreads.length;
+			shardFrom.push(0);
+			shardTo.push(0);
+			shardL.push([]);
+			shardR.push([]);
+			// 信号量必须先于线程建好：线程一启动就会 acquire 它
+			workerSem.push(new Semaphore(0));
+			poolThreads.push(Thread.create(function() workerLoop(id)));
+		}
+	}
+
+	/** 每块预分配的采样数（对应 MidiStreamPlayer 的 CHUNK_SAMPLES） */
+	static inline var PREALLOC_SAMPLES:Int = 2048;
+
+	/**
+	 *  预热并行渲染池。**必须在 UI 线程调用，绝不能出现在音频回调里。**
+	 *
+	 *  线程创建（Thread.create 要挂接 GC、初始化线程环境）和分片缓冲的分配
+	 *  单次就要零点几到几毫秒；并行度 k 是跟着声部数变的，一旦音频回调里
+	 *  第一次需要 k=31，就会当场建 30 个线程 + 分配 30 份缓冲，这一块渲染
+	 *  直接冲到十几到几十毫秒。OpenAL 队列被抽干的瞬间就是可听到的卡顿/丢音，
+	 *  而且触发时机取决于声部数何时跨过阈值，表现出来就是“线程数一变就有概率爆音”。
+	 *
+	 *  所以池和缓冲都在构造时（UI 线程）一次性备好，渲染时只剩分区、唤醒、求和。
+	 */
+	public function prepareWorkers(?samples:Int):Void
+	{
+		if (samples == null || samples < 1)
+			samples = PREALLOC_SAMPLES;
+		if (samples > MAX_PARALLEL_BLOCK)
+			samples = MAX_PARALLEL_BLOCK;
+
+		var k = workerCount > 0 ? workerCount : detectCores() - 1;
+		if (maxWorkers > 0 && k > maxWorkers)
+			k = maxWorkers;
+		if (k < 1)
+			k = 1;
+		ensurePool(k);
+
+		for (w in 0...poolThreads.length)
+		{
+			var bl = shardL[w];
+			var br = shardR[w];
+			if (bl.length >= samples)
+				continue;
+			bl = new Array<Float>();
+			br = new Array<Float>();
+			for (i in 0...samples)
+			{
+				bl.push(0.0);
+				br.push(0.0);
+			}
+			shardL[w] = bl;
+			shardR[w] = br;
+		}
+	}
+
+	function renderParallel(outL:Array<Float>, outR:Array<Float>, blockStart:Int, count:Int):Void
+	{
+		parallelBlocks++;
+		var n = voices.length;
+		// 默认跟随设备：逻辑线程数减 1（留一个给音频/UI 线程）。
+		// 不设固定上限，但要求每个 worker 至少分到 minVoicesPerWorker 个声部，
+		// 否则线程唤醒和汇总的开销会盖过并行收益。
+		var k = workerCount > 0 ? workerCount : detectCores() - 1;
+		if (maxWorkers > 0 && k > maxWorkers)
+			k = maxWorkers;
+		var byVoices = Std.int(n / minVoicesPerWorker);
+		if (k > byVoices)
+			k = byVoices;
+		if (k < 1)
+			k = 1;
+		if (k > n)
+			k = n;
+		// 池已在构造时预热（prepareWorkers）。这里绝不能再建线程：
+		// 音频回调里创建线程/分配缓冲会让这一块超时，OpenAL 队列见底 → 卡顿/丢音。
+		if (k > poolThreads.length)
+			k = poolThreads.length;
+		activeWorkers = k;
+
+		// 注意：缓冲必须按“每个 worker”单独检查是否够长。
+		// 声部数上涨时 k 会跟着变大，新加入的 worker 分片是空数组；如果只按
+		// 全局 scratchCount 判断，新分片就会越界写 → worker 抛异常 → 主线程
+		// 永远等不到 jobDone，表现为音频线程彻底卡死。
+		var per = Std.int((n + k - 1) / k);
+		for (w in 0...k)
+		{
+			var from = w * per;
+			var to = from + per;
+			if (to > n)
+				to = n;
+			shardFrom[w] = from;
+			shardTo[w] = to;
+
+			var bl = shardL[w];
+			var br = shardR[w];
+			if (bl.length < count)
+			{
+				bl = new Array<Float>();
+				br = new Array<Float>();
+				for (i in 0...count)
+				{
+					bl.push(0.0);
+					br.push(0.0);
+				}
+				shardL[w] = bl;
+				shardR[w] = br;
+			}
+			else
+			{
+				for (i in 0...count)
+				{
+					bl[i] = 0;
+					br[i] = 0;
+				}
+			}
+		}
+
+		jobBlockStart = blockStart;
+		jobSamples = count;
+		// 精确唤醒 0..k-1 号 worker（共享信号量会唤醒任意 k 个，见 workerSem 注释）
+		for (w in 0...k)
+			workerSem[w].release();
+		for (w in 0...k)
+			jobDone.acquire();
+
+		for (w in 0...k)
+		{
+			var bl = shardL[w];
+			var br = shardR[w];
+			for (i in 0...count)
+			{
+				outL[i] += bl[i];
+				outR[i] += br[i];
+			}
+		}
+
+		// 声部数组结构的收拾放回主线程做，worker 只负责算
+		var write = 0;
+		for (i in 0...n)
+		{
+			var v = voices[i];
+			if (!v.active)
+				continue;
+			if (write != i)
+				voices[write] = v;
+			write++;
+		}
+		if (write < n)
+		{
+			endedVoices += n - write;
+			voices.splice(write, n - write);
+		}
+	}
+
+	/** 结束并行 worker（换音色库 / 销毁时调用，否则线程会一直挂着等信号） */
+	public function disposeWorkers():Void
+	{
+		if (poolThreads.length == 0)
+			return;
+		if (exitSem == null)
+			exitSem = new Semaphore(0);
+		// 等正在渲染的那块结束，避免停线程时 worker 还在动声部
+		voiceLock.acquire();
+		poolStopped = true;
+		for (w in 0...poolThreads.length)
+			workerSem[w].release();
+		for (w in 0...poolThreads.length)
+			exitSem.acquire();
+		poolThreads = [];
+		voiceLock.release();
+	}
+	#end
 
 	// ---------------------------------------------------------- 内部
 

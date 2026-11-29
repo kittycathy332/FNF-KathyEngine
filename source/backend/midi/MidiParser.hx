@@ -161,6 +161,8 @@ class MidiParser
 		var out = new MidiEventStream();
 		out.division = ticksPerQuarter;
 		out.totalNotes = totalNotes;
+		out.format = format;
+		out.tracks = trackCount;
 
 		// 第二遍：按排序后的 tick 线性换算 sample，并生成 tempo map
 		var tp = 0; // tempo 指针

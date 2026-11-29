@@ -578,6 +578,15 @@ class Sf2Voice
 		var voiceStart = start;
 		var modulate = modToFc != 0 || modToPitch != 0;
 
+		// 滤波状态与系数提到局部变量：这是每采样都要用的热数据，
+		// 留在 this 上每次都要走一次内存读写，几千声部时差别很明显
+		var fo = filterOn;
+		var c0 = fa0, c1 = fa1, c2 = fa2, c3 = fa3, c4 = fa4;
+		var x1 = fx1, x2 = fx2, y1 = fy1, y2 = fy2;
+		// 包络进入稳态（decay 走完、未释放）后电平恒定，不必每采样判断阶段
+		var steady = !inRelease && envt >= decayEnd;
+		var susGain = sustainGain;
+
 		while (i < count)
 		{
 			// 调制量每 64 采样更新一次：滤波器重算要 sin/cos，音高要 pow，
@@ -586,12 +595,15 @@ class Sf2Voice
 			{
 				applyModulation(t0 + i - voiceStart);
 				st = step * tuneRatio * modStepMul;
+				// 调制可能改了截止频率，系数要重新读进局部变量
+				c0 = fa0; c1 = fa1; c2 = fa2; c3 = fa3; c4 = fa4;
 			}
 
 			if (relPending && t0 + i >= rs)
 			{
 				beginRelease();
 				relPending = false;
+				steady = false;
 				lp = looping;
 				if (!active)
 					break;
@@ -600,7 +612,9 @@ class Sf2Voice
 			// ---- 音量包络 ----
 			envt++;
 			var env:Float;
-			if (inRelease)
+			if (steady)
+				env = susGain;
+			else if (inRelease)
 			{
 				relTime++;
 				var cb = relCb + relDurCb * (relTime / relDur);
@@ -677,13 +691,13 @@ class Sf2Voice
 			}
 
 			// ---- 低通 + 增益 ----
-			if (filterOn)
+			if (fo)
 			{
-				var y = fa0 * value + fa1 * fx1 + fa2 * fx2 - fa4 * fy2 - fa3 * fy1;
-				fx2 = fx1;
-				fx1 = value;
-				fy2 = fy1;
-				fy1 = y;
+				var y = c0 * value + c1 * x1 + c2 * x2 - c4 * y2 - c3 * y1;
+				x2 = x1;
+				x1 = value;
+				y2 = y1;
+				y1 = y;
 				value = y;
 			}
 
@@ -694,6 +708,10 @@ class Sf2Voice
 			i++;
 		}
 
+		fx1 = x1;
+		fx2 = x2;
+		fy1 = y1;
+		fy2 = y2;
 		cursor = cur;
 		envTime = envt;
 		return active;

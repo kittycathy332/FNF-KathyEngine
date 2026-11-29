@@ -141,6 +141,10 @@ class MidiStream
 	function set_bank(value:Sf2Bank):Sf2Bank
 	{
 		soundBank = value;
+		#if cpp
+		if (sampler != null)
+			sampler.disposeWorkers();
+		#end
 		sampler = value == null ? null : new Sf2Synth(value, sampleRate);
 		if (sampler != null)
 			sampler.voiceLimit = get_effectiveVoiceLimit();
@@ -229,8 +233,8 @@ class MidiStream
 			eventSamples = compact.samples;
 			eventPacked = compact.packed;
 			eventsLen = compact.count;
-			songFormat = 0;
-			songTracks = 0;
+			songFormat = compact.format;
+			songTracks = compact.tracks;
 			songDivision = compact.division > 0 ? compact.division : 480;
 			songEventCount = compact.count;
 			totalNoteCount = compact.totalNotes;
@@ -472,6 +476,10 @@ class MidiStream
 		if (disposed)
 			return;
 		disposed = true;
+		#if cpp
+		if (sampler != null)
+			sampler.disposeWorkers();
+		#end
 		if (workers == null)
 			return;
 
@@ -525,7 +533,7 @@ class MidiStream
 	function get_totalNotes():Int { return totalNoteCount; }
 	function get_playedNotes():Int { return playedNoteCount; }
 	function get_peakVoices():Int { return peakVoiceCount; }
-	function get_releasedVoices():Int { return releasedVoiceCount + (sampler != null ? sampler.droppedVoices : 0); }
+	function get_releasedVoices():Int { return releasedVoiceCount + (sampler != null ? sampler.droppedVoices + sampler.endedVoices : 0); }
 	function get_lastRenderMs():Float { return lastRenderTimeMs; }
 	function get_avgRenderMs():Float { return avgRenderTimeMs; }
 	function get_renderCalls():Int { return renderCallCount; }
@@ -855,17 +863,21 @@ class MidiStream
 		{
 			var budget = sampleCount / sampleRate;
 			var ceiling = sampler != null ? samplerVoiceCeiling : MidiSynth.MAX_VOICES;
-			if (cost > budget * 0.8)
+			// 用滑动平均而不是单块耗时来判断：线程数扩容、GC、系统调度这类一次性尖峰
+			// 只是偶发超时，按单块立刻砍声部会听到“突然少音”，声部降下去后限值又涨回来，
+			// 形成“一扩容就掉音 → 声部变少 → 再涨回去”的来回震荡。
+			var costSec = avgRenderTimeMs / 1000;
+			if (costSec > budget * 0.8)
 			{
 				// 超预算时按超标倍数一次收敛到 70% 预算，避免“每块只降 25%”要十几块才追上
-				var factor = budget / cost * 0.7;
+				var factor = budget / costSec * 0.7;
 				if (factor > 0.9)
 					factor = 0.9;
 				if (factor < 0.5)
 					factor = 0.5;
 				voiceLimit = Std.int(Math.max(64, voiceLimit * factor));
 			}
-			else if (cost < budget * 0.4)
+			else if (costSec < budget * 0.4)
 				voiceLimit = Std.int(Math.min(ceiling, voiceLimit * 1.25 + 16));
 		}
 

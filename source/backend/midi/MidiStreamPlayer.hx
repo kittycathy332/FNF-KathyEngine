@@ -91,6 +91,39 @@ class MidiStreamPlayer
 	public var eventCount(get, never):Int;
 	/** OpenAL 当前已排队的缓冲数（音频线程更新） */
 	public var bufferDepth(get, never):Int;
+	/** 单块渲染对应的音频时长（毫秒），用来判断实时余量 */
+	public var chunkMs(get, never):Float;
+	/** 采样器当前使用的 worker 数（0 = 串行渲染） */
+	public var samplerWorkers(get, never):Int;
+	/** 采样器走并行渲染的块数占比（0..100） */
+	public var samplerParallelPercent(get, never):Int;
+
+	function get_samplerParallelPercent():Int
+	{
+		#if cpp
+		if (stream.sampler == null)
+			return 0;
+		var p = stream.sampler.parallelBlocks;
+		var s = stream.sampler.serialBlocks;
+		return (p + s) > 0 ? Std.int(p * 100 / (p + s)) : 0;
+		#else
+		return 0;
+		#end
+	}
+
+	function get_samplerWorkers():Int
+	{
+		#if cpp
+		return stream.sampler != null ? stream.sampler.activeWorkers : 0;
+		#else
+		return 0;
+		#end
+	}
+
+	function get_chunkMs():Float
+	{
+		return CHUNK_SAMPLES * 1000.0 / sampleRate;
+	}
 
 	var song:MidiSong;
 

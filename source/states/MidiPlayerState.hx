@@ -66,8 +66,7 @@ class MidiPlayerState extends MusicBeatState
 	var progressHead:FlxSprite;
 	var displayProgress:Float = 0;
 	/** 正在拖动进度条：拖动期间音频照常播放，松手才真正跳转 */
-	var dragging:Bool = false;
-	/** 拖动到的目标比例 0..1 */
+	var dragging:Bool = false;	/** 拖动到的目标比例 0..1 */
 	var dragProgress:Float = 0;
 	var measuredFps:Float = 0;
 
@@ -89,6 +88,8 @@ class MidiPlayerState extends MusicBeatState
 	var spectrumTimer:Float = 0;
 	/** false = 波形，true = 柱状 */
 	var barMode:Bool = false;
+	/** 上一帧是否处于“实时余量不足”状态，避免每帧重设文本 */
+	var lastOverloaded:Bool = false;
 
 	// 按钮：两行等宽网格，第一行播放控制，第二行设置
 	static inline var BTN_W:Int = 176;
@@ -361,6 +362,7 @@ class MidiPlayerState extends MusicBeatState
 			toggleVisual();
 
 		updateBars(elapsed);
+		updateRealtimeHint();
 		refreshButtons();
 	}
 
@@ -423,8 +425,22 @@ class MidiPlayerState extends MusicBeatState
 		}
 	}
 
-	function refreshBarTargets():Void
+	/**
+	 *  实时余量提示：一块的渲染耗时超过这块音频本身的时长时，音频线程就追不上，
+	 *  必然出现缓冲见底 / 卡顿。此时把底部键位提示换成告警（正常情况恢复原提示）。
+	 */
+	function updateRealtimeHint():Void
 	{
+		var over = player != null && player.playing && player.lastRenderMs > player.chunkMs * 1.15;
+		if (over == lastOverloaded)
+			return;
+		lastOverloaded = over;
+		hintText.text = over ? tr('midi_realtime_warn') : tr('midi_hint');
+		hintText.color = over ? 0xFFFF9F43 : 0xFF666666;
+		hintText.screenCenter(X);
+	}
+
+	function refreshBarTargets():Void	{
 		if (player == null || !player.playing)
 		{
 			for (i in 0...BAR_COUNT)
@@ -888,9 +904,20 @@ class MidiPlayerState extends MusicBeatState
 			].join('\n');
 
 			// 右侧：线程 / 渲染 / 元数据
-			var par = player.renderCalls > 0 ? Std.int(player.parallelHits * 100 / player.renderCalls) : 0;
+			// 并行率：采样器模式用采样器的并行块占比，波形模式才用波形路径的计数，
+			// 否则采样器模式下这一行永远是 0%，和上面的“采样 N”自相矛盾
+			var par = player.useSampler
+				? player.samplerParallelPercent
+				: (player.renderCalls > 0 ? Std.int(player.parallelHits * 100 / player.renderCalls) : 0);
+			// 采样器模式下“线程”显示的是采样声部的 worker 数；
+			// 波形路径的 worker 在采样器模式下根本不工作，显示 0/32 会误导
+			var workerValue:String;
+			if (player.useSampler)
+				workerValue = player.samplerWorkers > 0 ? tr('midi_unit_sampler') + ' ' + player.samplerWorkers + ' / ' + player.samplerParallelPercent + '%' : tr('midi_value_serial');
+			else
+				workerValue = player.activeWorkers + ' / ' + player.workerCount;
 			rightInfoText.text = [
-				pad(tr('midi_col_workers'), player.activeWorkers + ' / ' + player.workerCount),
+				pad(tr('midi_col_workers'), workerValue),
 				pad(tr('midi_col_scope'), Std.string(MidiStream.SCOPE_SIZE)),
 				pad(tr('midi_col_render'), Math.round(player.lastRenderMs * 10) / 10 + ' / ' + Math.round(player.avgRenderMs * 10) / 10 + ' ' + tr('midi_unit_ms')),
 				pad(tr('midi_col_bank'), bankNameLabel()),
