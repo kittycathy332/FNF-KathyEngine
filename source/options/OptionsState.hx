@@ -23,32 +23,33 @@ class OptionsState extends MusicBeatState
 	// ===== 分类重组后的一级入口（10 个语义分类 + 1 个工具与校准）=====
 	// 原先的 5 个专用页（箭头颜色 / 键位 / 两个偏移校准 / 窗口管理）已收进 ToolsSettingsSubState。
 	// 注意：options 与 optionDescriptions 必须严格一一对应。
+	// 存原始英文 key，显示时统一用 Language.get() 翻译，避免两套翻译体系混用导致的错乱。
 	public var options:Array<String> = [
-		Language.get("system"),
-		Language.get("graphics"),
-		Language.get("compatibility"),
-		Language.get("hud"),
-		Language.get("health_icons"),
-		Language.get("judgment"),
-		Language.get("notes_visual"),
-		Language.get("audio"),
-		Language.get("debug_display"),
-		Language.get("mobile_options"),
-		Language.get("tools")
+		"system",
+		"graphics",
+		"compatibility",
+		"hud",
+		"health_icons",
+		"judgment",
+		"notes_visual",
+		"audio",
+		"debug_display",
+		"mobile_options",
+		"tools"
 	];
 
 	public var optionDescriptions:Array<String> = [
-		Language.get("system_desc"),
-		Language.get("graphics_desc"),
-		Language.get("compatibility_desc"),
-		Language.get("hud_desc"),
-		Language.get("health_icons_desc"),
-		Language.get("judgment_desc"),
-		Language.get("notes_visual_desc"),
-		Language.get("audio_desc"),
-		Language.get("debug_display_desc"),
-		Language.get("mobile_options_desc"),
-		Language.get("tools_desc")
+		"system_desc",
+		"graphics_desc",
+		"compatibility_desc",
+		"hud_desc",
+		"health_icons_desc",
+		"judgment_desc",
+		"notes_visual_desc",
+		"audio_desc",
+		"debug_display_desc",
+		"mobile_options_desc",
+		"tools_desc"
 	];
 	
 	private var grpOptions:FlxTypedGroup<FlxText>;
@@ -210,23 +211,24 @@ class OptionsState extends MusicBeatState
 		}
 
 		// 打开 Graphics 子界面时 sideGif 向上飞出 + 标题滑正中（进子界面后才触发，高亮不触发）
-		triggerSideGifOut(label == Language.get("graphics"));
+		triggerSideGifOut(label == "graphics");
 
 		// ===== 分类重组完成 =====
 		// 10 个语义分类 + 1 个工具与校准，全部指向新建的 SubState。
 		// 旧 7 个子界面文件已删除；独立设置页仍由 HUD 分类里的 _fpsSettings 按钮进入。
+		// 用原始英文 key 匹配，避免翻译文本随语言变化导致 map 查不到
 		var substateMap:Map<String, () -> Void> = [
-			Language.get("judgment") => () -> openSubState(new options.JudgmentSettingsSubState()),
-			Language.get("tools") => () -> openSubState(new options.ToolsSettingsSubState()),
-			Language.get("notes_visual") => () -> openSubState(new options.NotesVisualSettingsSubState()),
-			Language.get("hud") => () -> openSubState(new options.HudSettingsSubState()),
-			Language.get("audio") => () -> openSubState(new options.AudioSettingsSubState()),
-			Language.get("health_icons") => () -> openSubState(new options.HealthIconsSettingsSubState()),
-			Language.get("graphics") => () -> openSubState(new options.GraphicsPerformanceSettingsSubState()),
-			Language.get("mobile_options") => () -> openSubState(new options.MobileTouchSettingsSubState()),
-			Language.get("system") => () -> openSubState(new options.SystemWindowSettingsSubState()),
-			Language.get("compatibility") => () -> openSubState(new options.CompatibilityScriptsSubState()),
-			Language.get("debug_display") => () -> openSubState(new options.DebugPanelsSettingsSubState())
+			"judgment" => () -> openSubState(new options.JudgmentSettingsSubState()),
+			"tools" => () -> openSubState(new options.ToolsSettingsSubState()),
+			"notes_visual" => () -> openSubState(new options.NotesVisualSettingsSubState()),
+			"hud" => () -> openSubState(new options.HudSettingsSubState()),
+			"audio" => () -> openSubState(new options.AudioSettingsSubState()),
+			"health_icons" => () -> openSubState(new options.HealthIconsSettingsSubState()),
+			"graphics" => () -> openSubState(new options.GraphicsPerformanceSettingsSubState()),
+			"mobile_options" => () -> openSubState(new options.MobileTouchSettingsSubState()),
+			"system" => () -> openSubState(new options.SystemWindowSettingsSubState()),
+			"compatibility" => () -> openSubState(new options.CompatibilityScriptsSubState()),
+			"debug_display" => () -> openSubState(new options.DebugPanelsSettingsSubState())
 		];
 
 		if (substateMap.exists(label)) {
@@ -341,7 +343,7 @@ class OptionsState extends MusicBeatState
 			var row:Int = num % gridRows;
 			var itemX = (col == 0) ? leftColX : rightColX;
 
-			var optionText:FlxText = new FlxText(itemX, 0, 0, LanguageBasic.getPhrase('options_$option', option), itemFontSize);
+		var optionText:FlxText = new FlxText(itemX, 0, 0, Language.get(options[num]), itemFontSize);
 			optionText.setFormat(Paths.font(Language.get('game_font')), itemFontSize, FlxColor.WHITE, LEFT, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
 			optionText.borderSize = 2;
 			optionText.antialiasing = ClientPrefs.data.antialiasing;
@@ -363,7 +365,7 @@ class OptionsState extends MusicBeatState
 		add(selectorRight);
 
 		// 添加描述文本（水平居中、垂直偏下）
-		descriptionText = new FlxText(100, FlxG.height - 120, FlxG.width - 200, optionDescriptions[curSelected], 24);
+		descriptionText = new FlxText(100, FlxG.height - 120, FlxG.width - 200, Language.get(optionDescriptions[curSelected]), 24);
 		descriptionText.setFormat(Paths.font(Language.get('game_font')), 24, FlxColor.WHITE, CENTER, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
 		descriptionText.borderSize = 1;
 		descriptionText.antialiasing = ClientPrefs.data.antialiasing;
@@ -810,7 +812,7 @@ class OptionsState extends MusicBeatState
 	// 更新描述文本
 	private function updateDescriptionText():Void
 	{
-		descriptionText.text = optionDescriptions[curSelected];
+		descriptionText.text = Language.get(optionDescriptions[curSelected]);
 		
 		// 取消之前的tween
 		if (descriptionTween != null) {
@@ -835,17 +837,35 @@ class OptionsState extends MusicBeatState
 
 	public function refreshTexts()
 	{
-		// 更新选项文本
+		// 统一用 Language.get() 翻译（原始 key 在 options/optionDescriptions 数组中）
 		for (i in 0...options.length)
 		{
 			var optionText = grpOptions.members[i];
-			optionText.text = LanguageBasic.getPhrase('options_${options[i]}', options[i]);
+			optionText.text = Language.get(options[i]);
 		}
 
 		// 更新描述文本
 		if(curSelected >= 0 && curSelected < optionDescriptions.length) {
-			descriptionText.text = optionDescriptions[curSelected];
+			descriptionText.text = Language.get(optionDescriptions[curSelected]);
 		}
+
+		// 更新顶部标题文本
+		if (titleText != null) {
+			titleText.text = Language.get('options_title');
+			titleText.x = (FlxG.width - titleText.width) / 2;
+			_titleHomeX = (FlxG.width - titleText.width) / 2 + 30;
+		}
+
+		// 更新右上角 HaxeUI 按钮文本
+		#if mobile
+		if (haxeUITopRightButton != null)
+			haxeUITopRightButton.text = Language.get("clear_copied_files");
+		#elseif (cpp && windows)
+		if (haxeUITopRightButton != null)
+			haxeUITopRightButton.text = Language.get("request_admin_button");
+		#end
+		if (haxeUIIOButton != null)
+			haxeUIIOButton.text = Language.get("settings_io_button");
 
 		// 重新计算选择器位置
 		var selectedOption = grpOptions.members[curSelected];

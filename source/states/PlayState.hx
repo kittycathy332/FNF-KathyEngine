@@ -5450,14 +5450,14 @@ tempScore += '${lblScore}: ${songScore}';
 					spawnedNotes[notesAddedCount] = note;
 					note.preloadIndex = notesAddedCount;
 
-				// #4 过期即时结算：越过 noteKillOffset 的音符按 sick 结算（对手方直接跳过），
-				// 不加入任何渲染组、不逐帧绘制，也不产生视觉开销（详见 instantResolveAsSick）
+				// #4 过期即时结算：越过 noteKillOffset 的音符按 miss 结算（对手方直接跳过），
+				// 不加入任何渲染组、不逐帧绘制，也不产生视觉开销（详见 instantResolveAsMiss）
 				if (instantExpire)
 				{
 					note.spawned = true;
 					note.active = note.visible = false;
 					if (note.mustPress && !note.ignoreNote && !endingSong)
-						instantResolveAsSick(note);
+						instantResolveAsMiss(note);
 					// [OOM FIX] 过期音符结算完毕后立即销毁并解除 spawnedNotes 强引用。
 					// 否则对手方过期音符既不入渲染组、也永不被 invalidateNote 回收，会随整曲
 					// 单向累积，最终撑爆 Java 堆（崩溃点 PlayState.update:3656 的 OutOfMemoryError）。
@@ -5520,7 +5520,7 @@ tempScore += '${lblScore}: ${songScore}';
 						&& (Conductor.songPosition - dunceNote.strumTime > noteKillOffset))
 					{
 						if (dunceNote.mustPress && !dunceNote.ignoreNote && !endingSong)
-							instantResolveAsSick(dunceNote);
+							instantResolveAsMiss(dunceNote);
 						dunceNote.active = dunceNote.visible = false;
 						dunceNote.kill();
 						unspawnNotes.splice(0, 1);
@@ -8923,49 +8923,49 @@ tempScore += '${lblScore}: ${songScore}';
 		return new Note(strumTime, noteData, prevNote, isSustain, inEditor);
 	}
 
-	// 过期即时结算的“判为 sick”版本：把已越过 noteKillOffset 的音符按最高评级 sick 结算，而非判 miss。
-	// 即使 rmPerfect（禁用 perfect）开启也始终强制为 sick——因为 sick 在 ratingsData 中一定存在，而 perfect 不一定。
-	// 这样在性能兜底时不会误扣血 / 断连击 / 掉准度。
-	// 为不抵消本功能的性能收益，这里只做轻量计分（连击 / 分数 / 血量 / 准度计数），
-	// 不生成任何视觉对象（评级贴图、连击数、角色动画、splash 等），也不写入回放（避免污染输入序列）。
-	public function instantResolveAsSick(note:Note):Void
+	// 过期即时结算的"静默 miss"版本：把已越过 noteKillOffset、尚未 spawn 的音符按 miss 结算。
+	// 保持性能收益（不创建/不入渲染组/不逐帧绘制），但计分逻辑与正常 miss 一致：
+	// 断 combo、扣血、songMisses++、准度按 miss 逻辑（accurate 模式分子不变分母+1；complex 模式分子-1 分母+1）。
+	// 不触发任何视觉/音频副作用（角色动画、vocal 静音、评级贴图等）——音符未 spawn，玩家感知不到。
+	public function instantResolveAsMiss(note:Note):Void
 	{
 		if (note.wasGoodHit || note.ignoreNote) return;
 		note.wasGoodHit = true;
+		note.missed = true;
 
-		// 找到 sick 评级（无论 rmPerfect 是否禁用 perfect，都强制取 sick）
-		var sickRating:Rating = null;
-		for (r in ratingsData) if (r.name == 'sick') { sickRating = r; break; }
-		if (sickRating == null) sickRating = ratingsData[0];
+		var lastCombo:Int = combo;
+		combo = 0;
+		if (lastCombo > 0) comboJustBroke = true;
 
-		if (!note.isSustainNote)
+		// 血量扣减 —— 与 noteMissCommon 逻辑一致
+		var healthModel:String = ClientPrefs.getGameplaySetting('healthmodel', 'default');
+		if (healthModel == 'kade')
+			health -= 0.04 * healthLoss;
+		else if (healthModel == 'forever')
 		{
-			combo++;
-			if (combo > maxCombo) maxCombo = combo;
-			notesHitArray.push(backend.RenderClock.hudTimeMs());
+			if (foreverMissPunish <= 0.01) foreverMissPunish = 1.0;
+			health -= 0.035 * foreverMissPunish * healthLoss;
+			foreverMissPunish += 0.075;
 		}
-		// 特性2：长条尾音命中同样计入一次有效命中（连击 + 准度），但不加分
-		else if (holdTailJudge && note.parent != null && note.parent.tail.length > 0
-			&& note.parent.tail[note.parent.tail.length - 1] == note)
+		else
 		{
-			combo++;
-			if (combo > maxCombo) maxCombo = combo;
-			notesHitArray.push(backend.RenderClock.hudTimeMs());
+			var subtract:Float = note.missHealth;
+			health -= subtract * healthLoss;
 		}
+		if (health < 0) health = 0;
 
-		var gainHealth:Bool = true;
-		if (guitarHeroSustains && note.isSustainNote) gainHealth = false;
-		if (gainHealth) health += note.hitHealth * healthGain;
+		// instakill 检查
+		if (instakillOnMiss) doDeathCheck(true);
 
-		// 复用 popUpScore 的计分核心（sick 评级），但不生成任何视觉对象、不写回放
-		totalNotesHit += sickRating.ratingMod;
-		note.ratingMod = sickRating.ratingMod;
-		sickRating.hits++;
-		note.rating = sickRating.name;
-		songScore += sickRating.score;
-		songHits++;
+		songScore -= 10;
+		if (!endingSong) songMisses++;
+
+		// 准确度计算 —— 与 noteMissCommon 一致
+		// 过期音符一定是非 sustain（调用点已过滤），所以直接 +1 分母
+		if (ClientPrefs.data.accuracyMode.toLowerCase() == 'complex')
+			totalNotesHit -= 1;
 		totalPlayed++;
-		RecalculateRating(false);
+		RecalculateRating(true);
 	}
 
 	public function spawnNoteSplashOnNote(note:Note) {

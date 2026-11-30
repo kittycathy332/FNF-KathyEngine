@@ -154,38 +154,11 @@ class SystemWindowSettingsSubState extends BaseOptionsMenu
 			Language.load();
 			refreshAllTexts();
 			
-			// 由于父状态在运行,直接获取并刷新
+			// 由于父状态在运行，直接调 refreshTexts() 刷新界面
+			// （options/optionDescriptions 数组存的是原始 key，refreshTexts 内部会用 Language.get() 翻译）
 			var parentState = cast(FlxG.state, OptionsState);
 			if(parentState != null) {
-				parentState.options = [
-					Language.get("judgment"),
-					Language.get("notes_visual"),
-					Language.get("hud"),
-					Language.get("audio"),
-					Language.get("health_icons"),
-					Language.get("graphics"),
-					Language.get("mobile_options"),
-					Language.get("system"),
-					Language.get("compatibility"),
-					Language.get("debug_display"),
-					Language.get("tools")
-				];
-		
-					parentState.optionDescriptions = [
-					Language.get("judgment_desc"),
-					Language.get("notes_visual_desc"),
-					Language.get("hud_desc"),
-					Language.get("audio_desc"),
-					Language.get("health_icons_desc"),
-					Language.get("graphics_desc"),
-					Language.get("mobile_options_desc"),
-					Language.get("system_desc"),
-					Language.get("compatibility_desc"),
-					Language.get("debug_display_desc"),
-					Language.get("tools_desc")
-				];
-			
-					parentState.refreshTexts();
+				parentState.refreshTexts();
 			}
 		};
 		addOption(option);

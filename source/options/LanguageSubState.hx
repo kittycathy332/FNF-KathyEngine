@@ -124,10 +124,21 @@ class LanguageSubState extends MusicBeatSubstate
 		if(controls.ACCEPT)
 		{
 			FlxG.sound.play(Paths.sound('confirmMenu'), 0.6);
-			ClientPrefs.data.basiclanguage = languages[curSelected];
+			var chosenLang:String = languages[curSelected];
+			ClientPrefs.data.basiclanguage = chosenLang;
 			//trace(ClientPrefs.data.basiclanguage);
 			ClientPrefs.saveSettings();
 			LanguageBasic.reloadPhrases();
+
+			// 同步更新 JSON 语言体系（ClientPrefs.data.language）
+			// basiclanguage 用 "en-US" 格式，language 用 "en_us" 格式；做映射后尝试加载
+			var jsonSupportedLangs:Array<String> = ["en_us", "zh_cn", "zh_tw"];
+			var mappedLang:String = chosenLang.replace('-', '_').toLowerCase();
+			if (jsonSupportedLangs.contains(mappedLang) && ClientPrefs.data.language != mappedLang) {
+				ClientPrefs.data.language = mappedLang;
+				Language.load();
+			}
+
 			changedLanguage = true;
 		}
 	}
