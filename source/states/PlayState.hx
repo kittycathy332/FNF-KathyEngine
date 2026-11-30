@@ -907,7 +907,7 @@ isReplaying = false;
 		practiceMode = ClientPrefs.getGameplaySetting('practice');
 		cpuControlled = ClientPrefs.getGameplaySetting('botplay');
 		// 离线渲染：设置页勾选「渲染下一首曲目」后，进入 PlayState 时接管时钟。
-		// 只在这里启动一次，后续帧由 RenderClock 的 preUpdate / postDraw 钩子驱动。
+		// 只在这里启动一次，后续帧由 RenderClock 的 preUpdate / window.onRender 钩子驱动。
 		if (backend.RenderClock.requested)
 		{
 			if (backend.RenderClock.begin())

@@ -2,6 +2,8 @@ package backend;
 
 import flixel.FlxG;
 import lime.graphics.Image;
+import lime.graphics.RenderContext;
+import lime.ui.Window;
 import sys.io.File;
 import sys.FileSystem;
 import haxe.Json;
@@ -35,14 +37,20 @@ typedef SfxTrack = {
  *     所以每次设定帧率之后都必须重新钉一次。
  *  3. ClientPrefs.data.framerate 也同步改成 fps，让读它的模组 / 脚本保持一致。
  *  4. preUpdate 每个逻辑 step 都按 subFrame 写 Conductor.songPosition，
- *     并每累计 SUBSTEPS 个 step 置一次 _frameReady；postDraw 在 _frameReady 时截帧。
+ *     并每累计 SUBSTEPS 个 step 置一次 _frameReady；窗口 onRender（渲染完成后）在
+ *     _frameReady 时截帧。
  *     这样截帧数 = subFrame/SUBSTEPS，而 songPosition、倒计时 FlxTimer、
  *     音频时长全部 = frame/fps —— 四者严格同步，窗口帧率抖动只影响渲染速度。
  *  5. 开场淡入转场（CustomFadeTransition）属于成片内容，正常录制；
- *     冻结仅限暂停菜单。preUpdate/postDraw 是全局信号，subState 期间照常派发。
+ *     冻结仅限暂停菜单。preUpdate / window.onRender 都是全局派发，subState 期间照常执行。
  *  6. 截帧走 lime 官方 FlxG.stage.window.readPixels()（内部 glReadPixels +
  *     自动垂直翻转）。绝不能用 BitmapData.draw(FlxG.game)：硬件/tile 渲染下
  *     Cairo 递归渲染 Tilemap/shader 会触发 hxSehException（访问违规）。
+ *  7. 截帧时机挂在 window.onRender（priority 负数，排在 OpenFL 的
+ *     Stage.__onLimeRender 之后），不挂在 FlxG.signals.postDraw。
+ *     OpenFL 的顺序是「广播 ENTER_FRAME（flixel 在这里 step/draw）→ __render(context)
+ *     真正光栅化」，postDraw 夹在两者中间，那一刻后备缓冲还是上一帧/上一次 present 的内容，
+ *     present 与主循环异步时就会连续读到同一张 —— 成片里的重复帧即由此而来。
  *
  * 所有异常都写进输出目录的 render_log.txt（release 构建看不到 trace）。
  * 设置来自 ClientPrefs.data 的 render* 字段；入口由 PlayState.create() 检测 requested 触发。
@@ -95,6 +103,8 @@ class RenderClock
 	static var _frameReady:Bool = false;
 	/** 累计的 step 数对 SUBSTEPS 取模得到的欠帧：每个 draw 最多补截一帧 */
 	static var _framesDue:Int = 0;
+	/** 挂上 onRender 监听的那个窗口（cleanup 时精确摘掉，避免 stage 已换） */
+	static var _hookedWindow:Window = null;
 	static var _interrupted:String = '';
 	static var _skippedSubFrames:Int = 0;
 	/** 运行期时钟参数被外部改写并校正回来的次数（应为 0，非 0 说明还有别的干扰源） */
@@ -315,11 +325,24 @@ class RenderClock
 			if (Main.gameLogVar != null) { _savedLogVisible = Main.gameLogVar.visible; Main.gameLogVar.visible = false; }
 		}
 
-		// preUpdate 只在真正 step() 过的帧 dispatch；postDraw 每次 draw() 都会 dispatch
+		// preUpdate 只在真正 step() 过的帧 dispatch；窗口 onRender 每次呈现都 dispatch。
+		// 截帧挂 onRender 而不挂 postDraw：postDraw 在 FlxGame.draw() 末尾、OpenFL 真正
+		// 栅格化（Stage.__onLimeRender 里的 __render）之前，那一刻 readPixels 只能读到
+		// 上一帧/上一次 present 的缓冲。详见 onLimeRender 的注释。
 		if (FlxG.signals.preUpdate.has(onPreUpdate)) FlxG.signals.preUpdate.remove(onPreUpdate);
-		if (FlxG.signals.postDraw.has(onPostDraw)) FlxG.signals.postDraw.remove(onPostDraw);
 		FlxG.signals.preUpdate.add(onPreUpdate);
-		FlxG.signals.postDraw.add(onPostDraw);
+		#if desktop
+		var win:Window = (FlxG.stage != null) ? FlxG.stage.window : null;
+		if (win != null)
+		{
+			if (win.onRender.has(onLimeRender)) win.onRender.remove(onLimeRender);
+			// priority 用负数：lime 的 Event 按 priority 从高到低派发，OpenFL 的
+			// Stage.__onLimeRender 是 priority 0，负数保证我们排在它之后执行。
+			win.onRender.add(onLimeRender, false, -1000);
+			_hookedWindow = win;
+		}
+		else logLine('[clock] WARNING: stage.window is null, capture hook not installed');
+		#end
 		// 渲染期间任何 state 切换 / 游戏 reset 都视为中断，必须安全收尾：
 		// 否则全局监听会继续录菜单、全局帧率设置不恢复、ffmpeg 管道不关闭导致 MP4 损坏。
 		if (FlxG.signals.preStateSwitch.has(onStateLeaving)) FlxG.signals.preStateSwitch.remove(onStateLeaving);
@@ -358,8 +381,8 @@ class RenderClock
 		// 继续推进虚拟时间会在恢复后造成跳变。
 		//
 		// 开场淡入转场（CustomFadeTransition）、对话等 subState 是成片的一部分，
-		// 必须照常推进帧号并截帧 —— preUpdate/postDraw 是全局信号，subState 打开时
-		// 依然每帧派发，所以这里不 return 就能把转场动画完整录进开头。
+		// 必须照常推进帧号并截帧 —— preUpdate / window.onRender 都是全局派发，subState 打开时
+		// 依然每帧执行，所以这里不 return 就能把转场动画完整录进开头。
 		//
 		// 关键：旧版"见到任何 subState 就冻结"本身才是丢帧元凶 —— 转场期间
 		// PlayState.update 停摆、FlxTimer（倒计时）照走，虚拟时钟却不动，
@@ -387,8 +410,8 @@ class RenderClock
 		var logicStepMs:Float = (1000 / _fps) / SUBSTEPS;
 		Conductor.songPosition = _startSongPos + subFrame * logicStepMs * rate;
 		subFrame++;
-		// 每 SUBSTEPS 个 step 欠一帧；postDraw 消费（每 draw 最多补一帧）。
-		// 窗口跑满时每 draw 恰好 SUBSTEPS 步 → 截一帧；跑不满时欠帧顺延到后续 draw。
+		// 每 SUBSTEPS 个 step 欠一帧；onLimeRender 消费（每次渲染最多补截一帧）。
+		// 窗口跑满时每渲染周期恰好 SUBSTEPS 步 → 截一帧；跑不满时欠帧顺延到后续周期。
 		_framesDue++;
 		if (_framesDue >= SUBSTEPS)
 		{
@@ -560,14 +583,28 @@ class RenderClock
 		}
 	}
 
-	/** 每帧一次：截屏落盘，然后推进帧号 */
-	static function onPostDraw():Void
+	/**
+	 * 每次窗口呈现一帧时调用：截屏落盘，然后推进帧号。
+	 *
+	 * 为什么挂在 window.onRender（priority 负数）而不是 FlxG.signals.postDraw：
+	 * OpenFL 的 Stage.__onLimeRender 顺序是
+	 *   广播 ENTER_FRAME（flixel 在这里 step()/draw()，只构建绘制指令）
+	 *   → __render(context)（真正把本帧光栅化进后备缓冲）
+	 * postDraw 位于两者之间，此时 glReadPixels 读到的是上一帧/上一次 present 的缓冲；
+	 * 一旦 present 与主循环异步（本引擎未启用 vsync），就会连续两次读到同一张 ——
+	 * 成品视频里的重复帧、以及紧随其后 2~3 步的"补帧"，正是这个来源。
+	 * 本函数排在 OpenFL 的监听之后执行，读到的就是刚刚画好的这一帧。
+	 *
+	 * 截帧节奏仍由 _frameReady 控制（每 SUBSTEPS 个逻辑步一帧），
+	 * 所以帧号 / songPosition / 倒计时 / 音频时长四者依旧严格同步。
+	 */
+	static function onLimeRender(_:RenderContext):Void
 	{
 		if (!active) return;
 		if (!_frameReady)
 		{
-			// 本 draw 周期内累计的 step 还不足 SUBSTEPS 个，不截帧，只做时钟纠错。
-			// 截帧改由 step 时钟驱动（每 SUBSTEPS 步一次），因此帧号、songPosition、
+			// 本渲染周期内累计的 step 还不足 SUBSTEPS 个，不截帧，只做时钟纠错。
+			// 截帧由 step 时钟驱动（每 SUBSTEPS 步一次），因此帧号、songPosition、
 			// 倒计时、音频时长四者严格同步，不受窗口帧率抖动影响。
 			enforceClock();
 			return;
@@ -736,7 +773,13 @@ class RenderClock
 		_sfxLastTime = new Map();
 		requested = false; // 中断后不要在下一次进 PlayState 时又自动开渲
 		FlxG.signals.preUpdate.remove(onPreUpdate);
-		FlxG.signals.postDraw.remove(onPostDraw);
+		#if desktop
+		if (_hookedWindow != null)
+		{
+			_hookedWindow.onRender.remove(onLimeRender);
+			_hookedWindow = null;
+		}
+		#end
 		FlxG.signals.preStateSwitch.remove(onStateLeaving);
 		FlxG.signals.preGameReset.remove(onStateLeaving);
 		var d = ClientPrefs.data;
