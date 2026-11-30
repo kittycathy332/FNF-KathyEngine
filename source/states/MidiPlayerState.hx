@@ -10,6 +10,9 @@ import backend.midi.MidiStreamPlayer;
 import backend.midi.MidiSynth;
 import backend.midi.Spectrum;
 import backend.soundfont.Sf2Bank;
+#if android
+import mobile.backend.StorageUtil;
+#end
 import backend.soundfont.Sf2Reader;
 import flixel.FlxSprite;
 import flixel.text.FlxText;
@@ -122,6 +125,32 @@ class MidiPlayerState extends MusicBeatState
 	var pendingBankDone:Bool = false;
 	/** 正在解析的音色库文件名（后台线程只回传解析结果，名字在主线程这一侧记） */
 	var pendingBankFileName:String = "";
+
+	#if android
+	// ---- 内置音色库浏览器 ----
+	// 国产 ROM 的文件选择器按「扩展名→MIME」白名单过滤，.sf2 映射不到 MIME 就整行不可选、
+	// 选中也返回 RESULT_CANCELED，改 intent 也没用。所以这里完全绕开系统选择器：
+	// 应用已声明 MANAGE_EXTERNAL_STORAGE，直接扫常见目录列出来给用户点。
+	static inline var BROWSE_ROWS = 6;
+	/** 扫描根目录与对应的最大递归深度（越界/无权限的目录会被静默跳过） */
+	static var SCAN_ROOTS:Array<String> = [
+		'/storage/emulated/0/Download',
+		'/storage/emulated/0/Documents',
+		'/storage/emulated/0/Music',
+		'/storage/emulated/0'
+	];
+	static var SCAN_DEPTHS:Array<Int> = [3, 2, 2, 0];
+
+	var browseFiles:Array<String> = [];
+	var browsePage:Int = 0;
+	var browseOpen:Bool = false;
+	var browseRows:Array<MidiButton> = [];
+	var browsePrev:MidiButton = null;
+	var browseNext:MidiButton = null;
+	var browseClose:MidiButton = null;
+	var browseBackdrop:FlxSprite = null;
+	var browseTitle:FlxText = null;
+	#end
 
 	/**
 	 *  采样率切换档位，索引对应 SAMPLE_RATES。
@@ -337,6 +366,16 @@ class MidiPlayerState extends MusicBeatState
 
 		if (openBtn.hit())
 			openFile();
+
+		#if android
+		// 音色库列表打开时独占输入，避免点列表行时同时触发下面的按钮
+		if (browseOpen)
+		{
+			updateSoundfontBrowser();
+			updateBars(elapsed);
+			return;
+		}
+		#end
 
 		// 键盘只留空格：暂停 / 继续。其余操作全部走按钮，避免和引擎其它按键冲突
 		#if desktop
@@ -560,7 +599,9 @@ class MidiPlayerState extends MusicBeatState
 			{
 				status = tr('midi_status_read_failed');
 				updateTextUI();
-			}
+			},
+			// MIDI 只列音频类（显式给，不能靠默认值）
+			"audio/midi"
 		);
 	}
 
@@ -651,6 +692,12 @@ class MidiPlayerState extends MusicBeatState
 			updateTextUI();
 			return;
 		}
+
+		#if android
+		// Android：系统选择器选不了 .sf2，改用内置扫描列表
+		openSoundfontBrowser();
+		return;
+		#end
 
 		bankLoading = true;
 		status = tr('midi_status_bank_loading');
@@ -1058,6 +1105,247 @@ class MidiPlayerState extends MusicBeatState
 		pendingBank = null;
 		super.destroy();
 	}
+
+	#if android
+	// ---------------------------------------------------------- 内置音色库浏览器
+
+	/** 扫描常见目录里的 .sf2 / .sf3，弹出内置列表 */
+	function openSoundfontBrowser():Void
+	{
+		browseFiles = scanSoundfonts();
+		browsePage = 0;
+		if (!browseOpen)
+			buildSoundfontBrowser();
+		browseOpen = true;
+		browseBackdrop.visible = true;
+		browseTitle.visible = true;
+		for (r in browseRows)
+			setBrowseVisible(r, true);
+		setBrowseVisible(browsePrev, true);
+		setBrowseVisible(browseNext, true);
+		setBrowseVisible(browseClose, true);
+		refreshSoundfontBrowser();
+	}
+
+	function buildSoundfontBrowser():Void
+	{
+		// 遮罩：既压暗背景，也挡住下面的按钮，避免点列表时误触别的操作
+		browseBackdrop = new FlxSprite(0, 0).makeGraphic(FlxG.width, FlxG.height, 0xFF101018);
+		browseBackdrop.alpha = 0.93;
+		browseBackdrop.scrollFactor.set();
+		add(browseBackdrop);
+
+		browseTitle = new FlxText(0, 92, FlxG.width, '', 20);
+		browseTitle.setFormat(fontPath(), 20, 0xFFFFFFFF, CENTER, FlxTextBorderStyle.NONE);
+		browseTitle.scrollFactor.set();
+		add(browseTitle);
+
+		var rowW = 760;
+		var rowX = Std.int((FlxG.width - rowW) * 0.5);
+		var y = 146;
+		for (i in 0...BROWSE_ROWS)
+		{
+			// 初始标签必须非空：FlxText 用空串创建时帧高度是 0，之后再 setText 也不会重新撑开，
+			// 表现为行条有底但没有文字
+			var b = new MidiButton(this, rowX, y, rowW, 40, ' ', fontPath());
+			browseRows.push(b);
+			y += 46;
+		}
+		var pageY = y + 12;
+		browsePrev = new MidiButton(this, rowX, pageY, 200, 40, tr('midi_browse_prev'), fontPath());
+		browseClose = new MidiButton(this, rowX + Std.int((rowW - 200) * 0.5), pageY, 200, 40, tr('midi_browse_close'), fontPath());
+		browseNext = new MidiButton(this, rowX + rowW - 200, pageY, 200, 40, tr('midi_browse_next'), fontPath());
+	}
+
+	function refreshSoundfontBrowser():Void
+	{
+		var pages = Std.int((browseFiles.length + BROWSE_ROWS - 1) / BROWSE_ROWS);
+		if (pages < 1)
+			pages = 1;
+		if (browsePage >= pages)
+			browsePage = pages - 1;
+
+		for (i in 0...browseRows.length)
+		{
+			var idx = browsePage * BROWSE_ROWS + i;
+			var row = browseRows[i];
+			if (idx < browseFiles.length)
+			{
+				var path = browseFiles[idx];
+				row.enabled = true;
+				row.setLabel(path.substr(path.lastIndexOf('/') + 1));
+			}
+			else
+			{
+				// 空槽位：真的一个都没扫到时给提示，否则留白
+				row.enabled = false;
+				row.setLabel(browseFiles.length == 0 && i == 0 ? tr('midi_browse_empty') : '');
+			}
+		}
+		browsePrev.enabled = browsePage > 0;
+		browseNext.enabled = browsePage < pages - 1;
+		browseTitle.text = tr('midi_browse_title') + '   ' + (browsePage + 1) + ' / ' + pages + '   (' + browseFiles.length + ')';
+	}
+
+	function updateSoundfontBrowser():Void
+	{
+		for (r in browseRows)
+			r.syncVisual();
+		browsePrev.syncVisual();
+		browseNext.syncVisual();
+		browseClose.syncVisual();
+
+		for (i in 0...browseRows.length)
+		{
+			if (browseRows[i].hit())
+			{
+				var idx = browsePage * BROWSE_ROWS + i;
+				if (idx < browseFiles.length)
+					loadScannedBank(browseFiles[idx]);
+				return;
+			}
+		}
+		if (browsePrev.hit())
+		{
+			browsePage--;
+			refreshSoundfontBrowser();
+			return;
+		}
+		if (browseNext.hit())
+		{
+			browsePage++;
+			refreshSoundfontBrowser();
+			return;
+		}
+		if (browseClose.hit())
+			closeSoundfontBrowser();
+	}
+
+	function closeSoundfontBrowser():Void
+	{
+		browseOpen = false;
+		browseBackdrop.visible = false;
+		browseTitle.visible = false;
+		for (r in browseRows)
+			setBrowseVisible(r, false);
+		setBrowseVisible(browsePrev, false);
+		setBrowseVisible(browseNext, false);
+		setBrowseVisible(browseClose, false);
+	}
+
+	inline function setBrowseVisible(b:MidiButton, v:Bool):Void
+	{
+		// 必须连描边一起处理：关闭时若鼠标/手指正好停在某一行上，
+		// 绿色描边会留在屏幕上（界面「滞留」的来源）
+		b.show(v);
+	}
+
+	/** 按完整路径读文件并解析（native 读，不经过 Java 字节数组，大音色库不容易 OOM） */
+	function loadScannedBank(path:String):Void
+	{
+		closeSoundfontBrowser();
+		var name = path.substr(path.lastIndexOf('/') + 1);
+		try
+		{
+			var bytes = sys.io.File.getBytes(path);
+			bankLoading = true;
+			status = tr('midi_status_bank_loading');
+			updateTextUI();
+			loadBank(bytes, name);
+		}
+		catch (e:Dynamic)
+		{
+			bankLoading = false;
+			status = tr('midi_status_read_failed');
+			updateTextUI();
+		}
+	}
+
+	function scanSoundfonts():Array<String>
+	{
+		var roots:Array<String> = [];
+		var depths:Array<Int> = [];
+
+		// 先看游戏自己的目录：按移动端存储设置解析出来的数据根目录（mods / saves 那一层），
+		// 以及应用私有外部目录；用户把音色库丢进去也能直接列出来
+		for (dir in [StorageUtil.getExternalStorageDirectory(), StorageUtil.getStorageDirectory()])
+		{
+			if (dir == null || dir.length < 2)
+				continue;
+			if (dir.charAt(dir.length - 1) == '/')
+				dir = dir.substr(0, dir.length - 1);
+			if (!roots.contains(dir))
+			{
+				roots.push(dir);
+				depths.push(2);
+			}
+		}
+		for (i in 0...SCAN_ROOTS.length)
+		{
+			roots.push(SCAN_ROOTS[i]);
+			depths.push(SCAN_DEPTHS[i]);
+		}
+
+		var found:Array<String> = [];
+		for (i in 0...roots.length)
+			collectSoundfonts(roots[i], 0, depths[i], found);
+
+		var seen = new Map<String, Bool>();
+		var out:Array<String> = [];
+		for (p in found)
+		{
+			if (seen.exists(p))
+				continue;
+			seen[p] = true;
+			out.push(p);
+		}
+		out.sort(function(a, b)
+		{
+			var la = a.toLowerCase();
+			var lb = b.toLowerCase();
+			return la < lb ? -1 : (la > lb ? 1 : 0);
+		});
+		return out;
+	}
+
+	/** 只收 .sf2 / .sf3；无权限或不存在目录直接跳过，不打断整体扫描 */
+	function collectSoundfonts(dir:String, depth:Int, maxDepth:Int, out:Array<String>):Void
+	{
+		if (out.length >= 200 || depth > maxDepth)
+			return;
+		var entries:Array<String> = null;
+		try
+		{
+			if (!sys.FileSystem.exists(dir) || !sys.FileSystem.isDirectory(dir))
+				return;
+			entries = sys.FileSystem.readDirectory(dir);
+		}
+		catch (e:Dynamic)
+		{
+			return;
+		}
+		if (entries == null)
+			return;
+		for (name in entries)
+		{
+			var path = dir + '/' + name;
+			var isDir = false;
+			try
+			{
+				isDir = sys.FileSystem.isDirectory(path);
+			}
+			catch (e:Dynamic) {}
+			if (isDir)
+			{
+				collectSoundfonts(path, depth + 1, maxDepth, out);
+				continue;
+			}
+			var lower = name.toLowerCase();
+			if (lower.endsWith('.sf2') || lower.endsWith('.sf3'))
+				out.push(path);
+		}
+	}
+	#end
 }
 
 /**
@@ -1087,11 +1375,17 @@ private class MidiButton
 
 	var border:FlxSprite;
 	var state:Int = -1;
+	/** 创建它的 State，重建标签精灵时要用 */
+	var host:flixel.FlxState;
+	/** 字体名，重建标签时沿用 */
+	var labelFont:String;
 
 	public var enabled(default, set):Bool = true;
 
 	public function new(target:flixel.FlxState, x:Float, y:Float, width:Int, height:Int, label:String, font:String)
 	{
+		host = target;
+		labelFont = font;
 		border = new FlxSprite(x - 2, y - 2).makeGraphic(width + 4, height + 4, 0xFFFFFFFF);
 		border.color = COLOR_ACCENT;
 		border.scrollFactor.set();
@@ -1112,6 +1406,33 @@ private class MidiButton
 	public function setText(value:String):Void
 	{
 		text.text = value;
+	}
+
+	/**
+	 *  重建标签（销毁旧 FlxText 再新建）。
+	 *
+	 *  直接改 text.text 在部分平台会把旧帧尺寸留下来，文字被压成细条或干脆不显示；
+	 *  更麻烦的是——隐藏过的 FlxText 再显示时也不再出画（第二次打开列表时，
+	 *  内容没变的行就是空的）。所以这里无条件重建，不复用旧精灵。
+	 */
+	public function setLabel(value:String):Void
+	{
+		host.remove(text, true);
+		text = new FlxText(bg.x, bg.y + (bg.height - 20) * 0.5, Std.int(bg.width), value, 16);
+		text.setFormat(labelFont, 16, enabled ? COLOR_TEXT : COLOR_TEXT_OFF, CENTER, FlxTextBorderStyle.NONE);
+		text.scrollFactor.set();
+		host.add(text);
+	}
+
+	/** 整组显示/隐藏（含描边与状态复位），用于临时面板的开关 */
+	public function show(v:Bool):Void
+	{
+		if (!v)
+			state = -1;
+		border.visible = v && (state == STATE_HOVER || state == STATE_PRESSED);
+		bg.visible = v;
+		if (text != null)
+			text.visible = v;
 	}
 
 	/** 是否被点击（禁用时永远不触发） */

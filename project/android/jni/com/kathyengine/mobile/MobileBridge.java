@@ -141,9 +141,19 @@ public class MobileBridge {
 	public static void openFilePicker(int requestCode, String mimeType) {
 		Activity a = activity();
 		if (a == null) return;
-		Intent intent = new Intent(Intent.ACTION_GET_CONTENT);
+		boolean anyType = (mimeType == null || mimeType.length() == 0 || mimeType.equals("*/*"));
+		// 不限类型时必须走 ACTION_OPEN_DOCUMENT（系统文档浏览器）：
+		// ACTION_GET_CONTENT + "*/*" 会被部分 ROM 的文件管理器按 MIME 过滤，
+		// .sf2/.sf3 这类没有注册 MIME 的扩展名会变灰不可选。
+		Intent intent = new Intent(anyType ? Intent.ACTION_OPEN_DOCUMENT : Intent.ACTION_GET_CONTENT);
 		intent.addCategory(Intent.CATEGORY_OPENABLE);
-		intent.setType((mimeType == null || mimeType.length() == 0) ? "*/*" : mimeType);
+		intent.setType(anyType ? "*/*" : mimeType);
+		if (anyType) {
+			// 部分国产 ROM 的选择器不看 type，而是拿 EXTRA_MIME_TYPES 做白名单；
+			// 只给 "*/*" 时它会把无法映射 MIME 的扩展名（.sf2/.sf3）判为不可选，
+			// 连选中都返回 RESULT_CANCELED。这里把通配和 octet-stream 都声明上。
+			intent.putExtra(Intent.EXTRA_MIME_TYPES, new String[] { "*/*", "application/octet-stream" });
+		}
 		try {
 			intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
 			a.startActivityForResult(intent, requestCode);

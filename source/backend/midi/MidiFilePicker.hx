@@ -20,11 +20,17 @@ import lime.ui.FileDialogType;
  */
 class MidiFilePicker
 {
-	public static function pick(?onPicked:Bytes->String->Void, ?onCancel:Void->Void, ?onError:Void->Void, ?mimeType:String = "audio/midi",
+	/**
+	 *  @param mimeType Android 下的 MIME 过滤；传 null 表示不限类型（选音色库用）。
+	 *         注意：Haxe 的可选参数默认值是按 null 判断生效的，所以这里的默认值必须是 null，
+	 *         否则调用方显式传 null 也会被当成默认值 "audio/midi"，.sf2 会被过滤掉。
+	 */
+	public static function pick(?onPicked:Bytes->String->Void, ?onCancel:Void->Void, ?onError:Void->Void, ?mimeType:String = null,
 			?desktopFilter:String = "*.mid;*.midi", ?accept:String = ".mid,.midi,audio/midi,audio/x-midi"):Bool
 	{
 		#if android
-		return pickAndroid(onPicked, onCancel, onError, mimeType);
+		// 显式给 "*/*"：比把 null 丢给 JNI 更稳
+		return pickAndroid(onPicked, onCancel, onError, mimeType == null ? "*/*" : mimeType);
 		#elseif (js && html5)
 		return pickHtml5(onPicked, onCancel, onError, accept);
 		#elseif desktop

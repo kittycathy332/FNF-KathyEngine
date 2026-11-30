@@ -243,6 +243,28 @@ class Main extends Sprite
 		};
 	}
 
+	#if android
+	/**
+	 *  从系统文件选择器等外部 Activity 返回时，Android 会重建 Surface，
+	 *  窗口刷新率被退回 project.xml 的默认 60，高刷设置就失效了。
+	 *  回到前台时按用户设置重新钉一次帧率。
+	 */
+	function applyFramerateOnResume():Void
+	{
+		if (ClientPrefs.data == null || FlxG.stage == null)
+			return;
+		var fps:Int = ClientPrefs.data.framerate;
+		if (fps <= 0)
+			return;
+		FlxG.stage.window.frameRate = fps;
+		if (!ClientPrefs.data.fpsRework)
+		{
+			FlxG.drawFramerate = fps;
+			FlxG.updateFramerate = fps;
+		}
+	}
+	#end
+
 	public function new()
 	{
 		super();
@@ -436,6 +458,12 @@ class Main extends Sprite
 			game._customSoundTray = backend.DaveEngineSoundTray;
 		}
 		addChild(game);
+
+		#if android
+		// 外部 Activity（文件选择器、授权页等）返回后重钉帧率，见 applyFramerateOnResume
+		if (Lib.current.stage.window != null)
+			Lib.current.stage.window.onActivate.add(applyFramerateOnResume);
+		#end
 
 		// HaxeUI 焦点清理钩子：必须在 HaxeUI Toolkit 首次初始化之前注册，
 		// 保证切换 state 时我们的清理先于 HaxeUI ScreenImpl 的组件移除执行（见 FreeplayState.initHaxeUIFocusCleanup）。
