@@ -12,6 +12,9 @@ import backend.ui.PsychUIRadioGroup;
 import backend.ui.PsychUICheckBox;
 import backend.ui.PsychUIEventHandler;
 import states.editors.content.FileDialogHandler;
+#if android
+import mobile.backend.AndroidFilePicker;
+#end
 
 class PreloadListSubState extends MusicBeatSubstate implements PsychUIEvent
 {
@@ -121,12 +124,12 @@ class PreloadListSubState extends MusicBeatSubstate implements PsychUIEvent
 		function addToList(path:Path, isFolder:Bool)
 		{
 			var exePath:String = Sys.getCwd().replace('\\', '/');
-			#if android
+			#if (android || ios)
 			var externalPath = StorageUtil.getExternalStorageDirectory();
 			#end
-			if(path.dir.startsWith(exePath) #if android || path.dir.startsWith(externalPath) #end)
+			if(path.dir.startsWith(exePath) #if (android || ios) || path.dir.startsWith(externalPath) #end)
 			{
-				var pathStr:String = #if android path.dir.startsWith(externalPath) ? path.dir.substr(externalPath.length) : path.dir.substr(exePath.length) #else path.dir.substr(exePath.length) #end;
+				var pathStr:String = #if (android || ios) path.dir.startsWith(externalPath) ? path.dir.substr(externalPath.length) : path.dir.substr(exePath.length) #else path.dir.substr(exePath.length) #end;
 				var split:Array<String> = pathStr.split('/');
 				switch(split[0])
 				{
@@ -164,6 +167,58 @@ class PreloadListSubState extends MusicBeatSubstate implements PsychUIEvent
 		#if !ios
 		var loadFileBtn:PsychUIButton = new PsychUIButton(0, bg.y + bg.height - 40, Language.get('stage_editor_preload_load_file'), function()
 		{
+			#if android
+			// Android：desktop 的 FileReference 走不通，而且 FileDialogHandler.open 只按文本读，
+			// 二进制资源会被读坏。这里直接用 SAF 拿字节，落到 mods/images 或 mods/sounds 再登记。
+			AndroidFilePicker.pickBytes(null, function(bytes:haxe.io.Bytes, name:String)
+			{
+				if(bytes == null || name == null || name.length == 0) return;
+				var dot:Int = name.lastIndexOf('.');
+				var ext:String = dot < 0 ? '' : name.substr(dot + 1).toLowerCase();
+				var folder:String = null;
+				switch(ext)
+				{
+					case 'png', 'xml', 'json', 'txt': folder = 'images/';
+					case 'ogg', 'mp3', 'wav': folder = 'sounds/';
+					default:
+						showOutput(Language.get('stage_editor_preload_unsupported_ext', [ext]), true);
+						return;
+				}
+				var dir:String = Paths.mods(folder);
+				sys.FileSystem.createDirectory(dir);
+				var dest:String = dir + name;
+				try
+				{
+					sys.io.File.saveBytes(dest, bytes);
+				}
+				catch (e:Dynamic)
+				{
+					showOutput(Language.get('stage_editor_preload_not_inside_engine'), true);
+					return;
+				}
+				addToList(new Path(dest.replace('\\', '/')), false);
+			});
+			return;
+			#elseif ios
+			// iOS：内置列表选 StorageUtil 根里的资源，路径本来就落在 mods/ 或 assets/，直接登记
+			MobileFilePicker.onDone = function(path:String, data:String)
+			{
+				if (path == null) return;
+				var p:Path = new Path(path.replace('\\', '/'));
+				var ext:String = p.ext == null ? '' : p.ext.toLowerCase();
+				switch(ext)
+				{
+					case 'png', 'xml', 'json', 'txt', 'ogg', 'mp3', 'wav':
+						addToList(p, false);
+					default:
+						showOutput(Language.get('stage_editor_preload_unsupported_ext', [ext]), true);
+				}
+			};
+			if (!MobileFilePicker.pick(MobileFilePicker.MODE_OPEN, null, Language.get('stage_editor_preload_load_file'), 'png,xml,json,txt,ogg,mp3,wav'))
+				showOutput(Language.get('stage_editor_preload_not_inside_engine'), true);
+			return;
+			#end
+
 			if(!fileDialog.completed) return;
 			
 			fileDialog.open(null, Language.get('stage_editor_file_dialog_load_image'), [#if !mac new FileFilter('Image/Audio', '*.png;*.ogg') #end], function()

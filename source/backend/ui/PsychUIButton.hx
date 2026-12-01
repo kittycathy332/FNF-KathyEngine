@@ -56,6 +56,26 @@ class PsychUIButton extends FlxSpriteGroup
 	public var broadcastButtonEvent:Bool = true;
 	var _firstFrame:Bool = true;
 
+	/**
+	 *  上次触发点击的时间（毫秒）。
+	 *
+	 *  Android 上一次触摸会同时命中「触摸路径」和「鼠标路径」两条分支：
+	 *  触摸走 FlxG.touches 的 justPressed，鼠标走 FlxG.mouse.justPressed，
+	 *  于是同一个按钮的 onClick 会执行两次（舞台编辑器表现为弹出两个「保存成功」）。
+	 *  这里做一次时间去重，保证一次物理点击只触发一次。
+	 */
+	var _lastClickMs:Float = -1e9;
+	static inline var CLICK_DEBOUNCE_MS:Float = 150;
+
+	function tryClick():Void
+	{
+		var now:Float = openfl.Lib.getTimer();
+		if (now - _lastClickMs < CLICK_DEBOUNCE_MS) return;
+		_lastClickMs = now;
+		if (onClick != null) onClick();
+		if (broadcastButtonEvent) PsychUIEventHandler.event(CLICK_EVENT, this);
+	}
+
 	/** 移动端：根据触摸状态计算"是否刚按下/是否抬起/是否悬停"*/
 	function checkTouch():{pressed:Bool, released:Bool, overlaps:Bool}
 	{
@@ -122,8 +142,7 @@ class PsychUIButton extends FlxSpriteGroup
 			bg.color = clickStyle.bgColor;
 			bg.alpha = clickStyle.bgAlpha;
 			text.color = clickStyle.textColor;
-			if (onClick != null) onClick();
-			if (broadcastButtonEvent) PsychUIEventHandler.event(CLICK_EVENT, this);
+			tryClick();
 			if (onTouchJustPressed != null) onTouchJustPressed();
 		}
 		else if(!isClicked)
@@ -158,8 +177,7 @@ class PsychUIButton extends FlxSpriteGroup
 				bg.color = clickStyle.bgColor;
 				bg.alpha = clickStyle.bgAlpha;
 				text.color = clickStyle.textColor;
-				if(onClick != null) onClick();
-				if(broadcastButtonEvent) PsychUIEventHandler.event(CLICK_EVENT, this);
+				tryClick();
 			}
 		}
 	}

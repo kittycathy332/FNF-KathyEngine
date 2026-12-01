@@ -29,6 +29,11 @@ import flash.net.FileFilter;
 
 import states.editors.content.Prompt;
 import states.editors.content.PreloadListSubState;
+#if android
+import mobile.backend.AndroidFilePicker;
+#elseif ios
+import states.editors.content.MobileFilePicker;
+#end
 
 class StageEditorState extends MusicBeatState implements PsychUIEventHandler.PsychUIEvent
 {
@@ -389,11 +394,13 @@ class StageEditorState extends MusicBeatState implements PsychUIEventHandler.Psy
 
 		outputTxt = lbl(0, 0, 800, '', 24);
 		outputTxt.alignment = CENTER;
-		outputTxt.borderStyle = OUTLINE_FAST;
+		outputTxt.borderStyle = OUTLINE;
 		outputTxt.borderSize = 1;
+		outputTxt.borderColor = FlxColor.BLACK;
 		outputTxt.cameras = [camHUD];
 		#if mobile
-		outputTxt.y = 68;
+		// 让开上面那行坐标（单行显示），避免两段文字叠在一起
+		outputTxt.y = 92;
 		outputTxt.screenCenter(X);
 		#else
 		outputTxt.screenCenter();
@@ -681,7 +688,7 @@ class StageEditorState extends MusicBeatState implements PsychUIEventHandler.Psy
 
 		var bg:FlxSprite = new FlxSprite().makeGraphic(1, 1, FlxColor.BLACK);
 		bg.alpha = 0.7;
-		bg.scale.set(340, 280);
+		bg.scale.set(340, 340);
 		bg.updateHitbox();
 		bg.screenCenter();
 		mobileSpritePopup.add(bg);
@@ -713,6 +720,16 @@ class StageEditorState extends MusicBeatState implements PsychUIEventHandler.Psy
 		var hintTxt:FlxText = lbl(bg.x + 10, yPos, 310, Language.get('stage_editor_mobile_sprite_enter_hint'), 12);
 		hintTxt.color = 0xFF666666;
 		mobileSpritePopup.add(hintTxt);
+
+		yPos += 40;
+
+		// 原生文件管理器导入（SAF）：选 png/xml/json/txt，落盘到 images 后直接建精灵
+		var importBtn:PsychUIButton = new PsychUIButton(0, yPos, Language.get('stage_editor_mobile_import'), function() {
+			mobileSpritePopup.visible = mobileSpritePopup.active = false;
+			loadImage(mobileSpriteType);
+		});
+		importBtn.screenCenter(X);
+		mobileSpritePopup.add(importBtn);
 
 		yPos += 46;
 
@@ -823,7 +840,7 @@ class StageEditorState extends MusicBeatState implements PsychUIEventHandler.Psy
 
 		var bg:FlxSprite = new FlxSprite().makeGraphic(1, 1, FlxColor.BLACK);
 		bg.alpha = 0.7;
-		bg.scale.set(340, 260);
+		bg.scale.set(340, 320);
 		bg.updateHitbox();
 		bg.screenCenter();
 		mobileChangeImgPopup.add(bg);
@@ -851,6 +868,16 @@ class StageEditorState extends MusicBeatState implements PsychUIEventHandler.Psy
 		mobileChangeImgPopup.add(mobileChangeImgFormatTxt);
 
 		yPos += 40;
+
+		// 原生文件管理器导入：选 png/xml/json/txt，落盘到 images 后换到当前选中的精灵上
+		var importBtn:PsychUIButton = new PsychUIButton(0, yPos, Language.get('stage_editor_mobile_import'), function() {
+			mobileChangeImgPopup.visible = mobileChangeImgPopup.active = false;
+			loadImage();
+		});
+		importBtn.screenCenter(X);
+		mobileChangeImgPopup.add(importBtn);
+
+		yPos += 46;
 
 		var addBtn:PsychUIButton = new PsychUIButton(0, yPos, Language.get('stage_editor_mobile_sprite_add'), function() tryAndChangeMobileImage());
 		addBtn.screenCenter(X);
@@ -2191,11 +2218,181 @@ class StageEditorState extends MusicBeatState implements PsychUIEventHandler.Psy
 		FlxG.log.error('Problem saving file');
 	}
 
+	/**
+	 *  把选中的图片/图集字节写入 mods/images（或 assets/images），再按名字载入。
+	 *  桌面走 FileReference、Android 走 SAF，两条路最终都汇到这里。
+	 */
+	function importImageBytes(bytes:haxe.io.Bytes, fileName:String, ?convertedFrom:String = null):Void
+	{
+		if(bytes == null || bytes.length == 0 || fileName == null || fileName.length == 0)
+		{
+			_makeNewSprite = null;
+			return;
+		}
+		var dot:Int = fileName.lastIndexOf('.');
+		if(dot <= 0)
+		{
+			_makeNewSprite = null;
+			return;
+		}
+		var baseName:String = fileName.substring(0, dot);
+		var ext:String = fileName.substring(dot + 1).toLowerCase();
+
+		// 引擎读图固定拼 .png（Paths.image），jpg/webp/bmp 原样存盘会 “Failed to load asset”，
+		// 所以先解码再统一转成 PNG。
+		// convertedFrom 非空表示调用方（Android 的文件选择器）已经用系统解码器转过了。
+		var converted:Bool = convertedFrom != null;
+		var srcName:String = convertedFrom;
+		if (ext == 'jpg' || ext == 'jpeg' || ext == 'bmp' || ext == 'gif' || ext == 'webp')
+		{
+			var pngBytes:haxe.io.Bytes = convertToPng(bytes);
+			if (pngBytes == null)
+			{
+				var err:String = _convertError == null ? '' : ' (' + _convertError + ')';
+				showOutput(Language.get('stage_editor_import_convert_failed', [fileName]) + err, true);
+				_makeNewSprite = null;
+				return;
+			}
+			bytes = pngBytes;
+			ext = 'png';
+			converted = true;
+			if (srcName == null)
+				srcName = fileName;
+		}
+
+		#if MODS_ALLOWED
+		var modFolder:String = (Mods.currentModDirectory != null && Mods.currentModDirectory.length > 0)
+			? Paths.mods('${Mods.currentModDirectory}/images/')
+			: Paths.mods('images/');
+		FileSystem.createDirectory(modFolder);
+		File.saveBytes('$modFolder$baseName.$ext', bytes);
+		#else
+		var assetsFolder:String = 'assets/images/';
+		if (!FileSystem.exists(assetsFolder))
+			FileSystem.createDirectory(assetsFolder);
+		File.saveBytes('$assetsFolder$baseName.$ext', bytes);
+		#end
+
+		var importedName:String = '$baseName.$ext';
+		// “导入成功”只在真的套上精灵后才提示，避免图集缺失时误报
+		var ok:Bool = loadImportedSprite(baseName);
+		if (!ok)
+			return;
+		if (converted)
+			showOutput(Language.get('stage_editor_import_converted', [srcName == null ? fileName : srcName])
+				+ '\n' + Language.get('stage_editor_import_done', [importedName]));
+		else
+			showOutput(Language.get('stage_editor_import_done', [importedName]));
+	}
+
+	/** 上一次转码失败的原因（写在提示里，方便定位是哪一步挂了） */
+	static var _convertError:String = null;
+
+	/** 把任意可解码的位图字节转成 PNG 字节；解码失败返回 null */
+	static function convertToPng(bytes:haxe.io.Bytes):haxe.io.Bytes
+	{
+		_convertError = null;
+		try
+		{
+			// 直接用 lime 的 Image 解码再编码，绕开 BitmapData：
+			// BitmapData.encode() 在 `readable == false` 时会直接返回 null，Android 上容易踩到。
+			var img:lime.graphics.Image = lime.graphics.Image.fromBytes(bytes);
+			if (img == null)
+			{
+				_convertError = 'decode returned null';
+				return null;
+			}
+			if (img.width <= 0 || img.height <= 0)
+			{
+				_convertError = 'bad size ${img.width}x${img.height}';
+				return null;
+			}
+			var png:haxe.io.Bytes = img.encode(lime.graphics.ImageFileFormat.PNG);
+			if (png == null || png.length == 0)
+			{
+				_convertError = 'png encode returned empty';
+				return null;
+			}
+			return png;
+		}
+		catch (e:Dynamic)
+		{
+			_convertError = Std.string(e);
+			return null;
+		}
+	}
+
+	/** 需要新建精灵时先插一个 meta，再把图片套到当前选中项上；返回是否真的载入成功 */
+	function loadImportedSprite(imageToLoad:String):Bool
+	{
+		if(_makeNewSprite != null)
+		{
+			if(_makeNewSprite == 'animatedSprite' && !Paths.fileExists('images/$imageToLoad.xml', TEXT) &&
+				!Paths.fileExists('images/$imageToLoad.json', TEXT) && !Paths.fileExists('images/$imageToLoad.txt', TEXT))
+			{
+				showOutput(Language.get('stage_editor_preload_no_anim_file'), true);
+				_makeNewSprite = null;
+				return false;
+			}
+			insertMeta(new StageEditorMetaSprite({type: _makeNewSprite, name: findUnoccupiedName()}, new ModchartSprite()));
+		}
+		var selected = getSelected();
+		tryLoadImage(selected, imageToLoad);
+
+		if(_makeNewSprite != null)
+		{
+			selected.sprite.x = Math.round(FlxG.camera.scroll.x + FlxG.width/2 - selected.sprite.width/2);
+			selected.sprite.y = Math.round(FlxG.camera.scroll.y + FlxG.height/2 - selected.sprite.height/2);
+			posTxt.visible = true;
+			posTxt.text = Language.get('stage_editor_pos_x_y', [Std.string(selected.sprite.x), Std.string(selected.sprite.y)]);
+		}
+		_makeNewSprite = null;
+		return true;
+	}
+
 	var _makeNewSprite = null;
 	public function loadImage(onNewSprite:String = null) {
 		if(_file != null) return;
 
 		_makeNewSprite = onNewSprite;
+
+		#if android
+		// Android 上 openfl 的 FileReference.browse() 没有系统选择器实现，点了没任何反应。
+		// 改走项目自带的 SAF（AndroidFilePicker）：任意位置选 png/xml/json/txt，
+		// 读到字节后落到 images 目录，再复用下面的导入逻辑。
+		AndroidFilePicker.pickBytes(null, function(bytes:haxe.io.Bytes, name:String)
+		{
+			importImageBytes(bytes, name, AndroidFilePicker.lastConversionFrom);
+		});
+		return;
+		#elseif ios
+		// iOS 没有文档选择器（OpenFL/Lime 都没实现），用内置列表选 StorageUtil 根里的文件，
+		// 选中后自己按路径读字节——不能走 FileDialogHandler 的文本通道，png 会被读坏。
+		MobileFilePicker.onDone = function(path:String, data:String)
+		{
+			if (path == null)
+			{
+				_makeNewSprite = null;
+				return;
+			}
+			try
+			{
+				importImageBytes(sys.io.File.getBytes(path), haxe.io.Path.withoutDirectory(path.replace('\\', '/')));
+			}
+			catch (e:Dynamic)
+			{
+				_makeNewSprite = null;
+				showOutput(Language.get('stage_editor_mobile_sprite_not_found', [path]), true);
+			}
+		};
+		if (!MobileFilePicker.pick(MobileFilePicker.MODE_OPEN, null, Language.get('stage_editor_file_dialog_load_image'), 'png,xml,json,txt'))
+		{
+			_makeNewSprite = null;
+			showOutput(Language.get('stage_editor_mobile_sprite_not_found', ['']), true);
+		}
+		return;
+		#end
+
 		_file = new FileReference();
 		_file.addEventListener(#if desktop Event.SELECT #else Event.COMPLETE #end, onLoadComplete);
 		_file.addEventListener(Event.CANCEL, onLoadCancel);
@@ -2222,56 +2419,10 @@ class StageEditorState extends MusicBeatState implements PsychUIEventHandler.Psy
 		#end
 		_file = null;
 
-		function loadSprite(imageToLoad:String)
-		{
-			if(_makeNewSprite != null)
-			{
-				if(_makeNewSprite == 'animatedSprite' && !Paths.fileExists('images/$imageToLoad.xml', TEXT) &&
-					!Paths.fileExists('images/$imageToLoad.json', TEXT) && !Paths.fileExists('images/$imageToLoad.txt', TEXT))
-				{
-					showOutput(Language.get('stage_editor_preload_no_anim_file'), true);
-					_makeNewSprite = null;
-					return;
-				}
-				insertMeta(new StageEditorMetaSprite({type: _makeNewSprite, name: findUnoccupiedName()}, new ModchartSprite()));
-			}
-			var selected = getSelected();
-			tryLoadImage(selected, imageToLoad);
-			
-			if(_makeNewSprite != null)
-			{
-				selected.sprite.x = Math.round(FlxG.camera.scroll.x + FlxG.width/2 - selected.sprite.width/2);
-				selected.sprite.y = Math.round(FlxG.camera.scroll.y + FlxG.height/2 - selected.sprite.height/2);
-				posTxt.visible = true;
-				posTxt.text = Language.get('stage_editor_pos_x_y', [Std.string(selected.sprite.x), Std.string(selected.sprite.y)]);
-			}
-			_makeNewSprite = null;
-		}
-
 		#if mobile
 		// Mobile: use ByteArray data from file picker (content URI compatible)
-		if(fileData != null && fileData.length > 0 && fileName != null && fileName.length > 0)
-		{
-			var baseName:String = fileName.substring(0, fileName.lastIndexOf('.'));
-			var ext:String = fileName.substring(fileName.lastIndexOf('.') + 1).toLowerCase();
-
-			#if MODS_ALLOWED
-			var modFolder:String = (Mods.currentModDirectory != null && Mods.currentModDirectory.length > 0)
-				? Paths.mods('${Mods.currentModDirectory}/images/')
-				: Paths.mods('images/');
-			FileSystem.createDirectory(modFolder);
-			File.saveBytes('$modFolder$baseName.$ext', fileData);
-			#else
-			var assetsFolder:String = 'assets/images/';
-			if (!FileSystem.exists(assetsFolder))
-				FileSystem.createDirectory(assetsFolder);
-			File.saveBytes('$assetsFolder$baseName.$ext', fileData);
-			#end
-
-			showOutput(Language.get('stage_editor_preload_imported', [fileName]));
-			loadSprite(baseName);
-			return;
-		}
+		importImageBytes(fileData, fileName);
+		return;
 		#end
 
 		// Desktop path-based logic
@@ -2287,7 +2438,7 @@ class StageEditorState extends MusicBeatState implements PsychUIEventHandler.Psy
 				fullPath = fullPath.substr(exePath.length);
 				if((fullPath.startsWith('assets/') #if MODS_ALLOWED || fullPath.startsWith('mods/') #end) && fullPath.contains('/images/'))
 				{
-					loadSprite(fullPath.substring(fullPath.indexOf('/images/') + '/images/'.length, fullPath.lastIndexOf('.')));
+					loadImportedSprite(fullPath.substring(fullPath.indexOf('/images/') + '/images/'.length, fullPath.lastIndexOf('.')));
 					//trace('Inside Psych Engine Folder');
 					return;
 				}
@@ -2298,7 +2449,7 @@ class StageEditorState extends MusicBeatState implements PsychUIEventHandler.Psy
 				fullPath = fullPath.substr(externalPath.length);
 				if((fullPath.startsWith('assets/') #if MODS_ALLOWED || fullPath.startsWith('mods/') #end) && fullPath.contains('/images/'))
 				{
-					loadSprite(fullPath.substring(fullPath.indexOf('/images/') + '/images/'.length, fullPath.lastIndexOf('.')));
+					loadImportedSprite(fullPath.substring(fullPath.indexOf('/images/') + '/images/'.length, fullPath.lastIndexOf('.')));
 					//trace('Inside Psych Engine Folder');
 					return;
 				}
@@ -2334,7 +2485,7 @@ class StageEditorState extends MusicBeatState implements PsychUIEventHandler.Psy
 					saveFile('xml');
 					saveFile('txt');
 					saveFile('json');
-					loadSprite(fileName);
+					loadImportedSprite(fileName);
 					state.close();
 				});
 				btn.normalStyle.bgColor = FlxColor.GREEN;

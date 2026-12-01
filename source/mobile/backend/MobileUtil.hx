@@ -215,8 +215,21 @@ class MobileUtil
 		#end
 	}
 
-	/** 打开系统「另存为」对话框（ACTION_CREATE_DOCUMENT），仅 Android。 */
-	public static function createDocument(requestCode:Int, fileName:String, mimeType:String):Bool
+	/**
+	 *  把 SAF 里的图片用 Android 自带的解码器转成 PNG，返回缓存文件路径（失败 null）。
+	 *  用于 jpg/webp/heif 这类引擎或 lime 不一定能直接读的格式。
+	 */
+	public static function decodeImageToPngFile(uri:String):String
+	{
+		#if android
+		if (uri == null) return null;
+		return JNICache.createStaticMethod('com/kathyengine/mobile/MobileBridge', 'decodeImageToPngFile', '(Ljava/lang/String;)Ljava/lang/String;')(uri);
+		#else
+		return null;
+		#end
+	}
+
+	/** 打开系统「另存为」对话框（ACTION_CREATE_DOCUMENT），仅 Android。 */	public static function createDocument(requestCode:Int, fileName:String, mimeType:String):Bool
 	{
 		#if android
 		JNICache.createStaticMethod('com/kathyengine/mobile/MobileBridge', 'createDocument', '(ILjava/lang/String;Ljava/lang/String;)V')(requestCode, fileName, mimeType);

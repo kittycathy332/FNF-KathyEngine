@@ -23,6 +23,11 @@ class AndroidFilePicker
 	public static var onDone:String->String->Void = null;
 	/** 读二进制文件回调：(bytes, name)，bytes==null 表示取消/失败。 */
 	public static var onDoneBytes:haxe.io.Bytes->String->Void = null;
+	/**
+	 *  最近一次 pickBytes 若把图片转成了 PNG，这里保留原始文件名（否则为 null）。
+	 *  回调里同步读取即可，用来给调用方提示“是一张转换过的图”。
+	 */
+	public static var lastConversionFrom:String = null;
 	/** 保存文件回调：(success, uri)，success==false 表示取消/失败。 */
 	public static var onSaved:Bool->String->Void = null;
 
@@ -90,6 +95,7 @@ class AndroidFilePicker
 	{
 		ensureInit();
 		if (onDone != null) AndroidFilePicker.onDoneBytes = onDone;
+		lastConversionFrom = null;
 		var req:Int = nextCode();
 		_pending.set(req, function(uri:String)
 		{
@@ -99,6 +105,38 @@ class AndroidFilePicker
 			{
 				bytes = MobileUtil.readUriBytes(uri);
 				name = MobileUtil.getUriDisplayName(uri);
+
+				// 图片统一转 PNG：引擎读图固定拼 .png，jpg/webp/heif 直接存盘会加载失败。
+				// 用 Android 自带的 BitmapFactory 解码（比 lime 的格式支持更全）。
+				if (bytes != null && name != null)
+				{
+					var dot:Int = name.lastIndexOf('.');
+					var ext:String = dot < 0 ? '' : name.substr(dot + 1).toLowerCase();
+					if (ext != 'png'
+						&& (ext == 'jpg' || ext == 'jpeg' || ext == 'webp' || ext == 'heic' || ext == 'heif' || ext == 'bmp' || ext == 'gif'))
+					{
+						var pngPath:String = MobileUtil.decodeImageToPngFile(uri);
+						if (pngPath != null)
+						{
+							try
+							{
+								var png:haxe.io.Bytes = sys.io.File.getBytes(pngPath);
+								if (png != null && png.length > 0)
+								{
+									bytes = png;
+									AndroidFilePicker.lastConversionFrom = name;
+									name = name.substr(0, dot) + '.png';
+								}
+							}
+							catch (e:Dynamic) {}
+							try
+							{
+								sys.FileSystem.deleteFile(pngPath);
+							}
+							catch (e:Dynamic) {}
+						}
+					}
+				}
 			}
 			var cb = AndroidFilePicker.onDoneBytes;
 			AndroidFilePicker.onDoneBytes = null;

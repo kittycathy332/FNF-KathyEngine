@@ -371,6 +371,46 @@ public class MobileBridge {
 	}
 
 	/**
+	 * 把 SAF 里选中的图片解码后重新编码成 PNG，写到应用缓存目录，返回文件绝对路径。
+	 * 走 Android 自己的 BitmapFactory，能处理 jpg/webp/heif 等 lime 不一定支持的格式；
+	 * Haxe 侧按路径读字节后自行删除。
+	 */
+	public static String decodeImageToPngFile(String uriString) {
+		if (uriString == null) return null;
+		Context c = ctx();
+		if (c == null) return null;
+		InputStream in = null;
+		FileOutputStream fos = null;
+		File outFile = null;
+		android.graphics.Bitmap bmp = null;
+		try {
+			ContentResolver cr = c.getContentResolver();
+			Uri uri = Uri.parse(uriString);
+			in = cr.openInputStream(uri);
+			if (in == null) return null;
+			android.graphics.BitmapFactory.Options opt = new android.graphics.BitmapFactory.Options();
+			opt.inPreferredConfig = android.graphics.Bitmap.Config.ARGB_8888;
+			bmp = android.graphics.BitmapFactory.decodeStream(in, null, opt);
+			if (bmp == null) return null;
+
+			outFile = new File(c.getCacheDir(), "import_" + System.currentTimeMillis() + ".png");
+			fos = new FileOutputStream(outFile);
+			if (!bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, fos)) {
+				return null;
+			}
+			fos.flush();
+			return outFile.getAbsolutePath();
+		} catch (Throwable t) {
+			t.printStackTrace();
+			return null;
+		} finally {
+			if (fos != null) { try { fos.close(); } catch (Exception ignored) {} }
+			if (bmp != null) { try { bmp.recycle(); } catch (Exception ignored) {} }
+			if (in != null) { try { in.close(); } catch (Exception ignored) {} }
+		}
+	}
+
+	/**
 	 * 获取 SAF URI 的显示文件名（从 DisplayName column）。
 	 */
 	public static String getUriDisplayName(String uriString) {

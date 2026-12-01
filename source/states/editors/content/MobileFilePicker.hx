@@ -41,7 +41,8 @@ class MobileFilePicker
 
 	/**
 	 * 启动选择器。mode 见 MODE_*。
-	 * defaultName 仅 SAVE 模式使用；ext 过滤后缀（不含点，如 'json'）。
+	 * defaultName 仅 SAVE 模式使用；ext 过滤后缀（不含点，如 'json'），
+	 * 支持逗号分隔多个后缀（如 'png,xml,json,txt'）。
 	 * 返回 true 表示选择器已打开（结果走 onDone）；false 表示无法打开（onDone 未被调用）。
 	 */
 	public static function pick(mode:Int, ?defaultName:String, ?title:String, ?ext:String = 'json'):Bool
@@ -157,10 +158,25 @@ class MobileFilePicker
 		if (cb != null) cb(path, data);
 	}
 
-	static function collectFiles(rootPath:String, ext:String):Array<FileEntry>
+	/** ext 支持逗号分隔多个后缀（'png,xml'）；空或 null 表示不过滤 */
+	static function matchExt(file:String, ext:String):Bool
 	{
+		if (ext == null || ext.length == 0)
+			return true;
+		var lower:String = file.toLowerCase();
+		for (e in ext.toLowerCase().split(','))
+		{
+			var s:String = StringTools.trim(e);
+			if (s.length > 0 && lower.endsWith('.' + s))
+				return true;
+		}
+		return false;
+	}
+
+	static function collectFiles(rootPath:String, ext:String):Array<FileEntry>	{
 		var result:Array<FileEntry> = [];
-		var dirs:Array<String> = [rootPath + 'saves'];
+		// 根目录本身也要扫：iOS 的数据根就是 Documents，用户拖进去的文件直接在这一层
+		var dirs:Array<String> = [rootPath, rootPath + 'saves'];
 
 		for (mod in safeList(rootPath + 'mods'))
 		{
@@ -185,7 +201,7 @@ class MobileFilePicker
 			for (file in safeList(dir))
 			{
 				if (file == null || file.length < 1) continue;
-				if (ext != null && ext.length > 0 && !file.endsWith('.' + ext)) continue;
+				if (!matchExt(file, ext)) continue;
 				result.push({
 					label: shorten(dir, file),
 					path: dir + '/' + file
