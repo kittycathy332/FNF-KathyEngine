@@ -250,20 +250,34 @@ class StorageUtil
 	}
 	#end
 
+	/** 上一次保存的文件名与时间（毫秒），用于挡掉同一次点击的重复调用 */
+	static var _lastSavedName:String = null;
+	static var _lastSavedMs:Float = -1e9;
+
 	public static function saveContent(fileName:String, fileData:String, ?alert:Bool = true):Void
 	{
 		final folder:String = getExternalStorageDirectory() + 'saves/';
+
+		// 去重只针对「提示」，写入永远执行：
+		// Android 上同一次点击可能触发两次保存，连弹两个「保存成功」；
+		// 但如果在这里直接 return，第二次的内容就真的没写进去（显示保存了却没保存）。
+		// 所以保留写入、只把重复的成功提示吞掉。
+		var now:Float = openfl.Lib.getTimer();
+		var duplicated:Bool = (fileName == _lastSavedName && now - _lastSavedMs < 1200);
+		_lastSavedName = fileName;
+		_lastSavedMs = now;
+
 		try
 		{
 			if (!FileSystem.exists(folder))
 				FileSystem.createDirectory(folder);
 
 			File.saveContent('$folder/$fileName', fileData);
-			if (alert)
+			if (alert && !duplicated)
 				CoolUtil.showPopUp(LanguageBasic.getPhrase('file_save_success', '{1} has been saved.', [fileName]), LanguageBasic.getPhrase('mobile_success', "Success!"));
 		}
 		catch (e:Dynamic)
-			if (alert)
+			if (alert && !duplicated)
 				CoolUtil.showPopUp(LanguageBasic.getPhrase('file_save_fail', '{1} couldn\'t be saved.\n({2})', [fileName, e.message]), LanguageBasic.getPhrase('mobile_error', "Error!"));
 			else
 				trace('$fileName couldn\'t be saved. (${e.message})');

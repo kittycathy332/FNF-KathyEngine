@@ -509,12 +509,31 @@ class CoolUtil
 		}
 	}
 
+	/**
+	 *  上一次原生弹窗关闭的时间（毫秒）。
+	 *
+	 *  Android 上弹窗关闭后，SDLK 可能把「点确定」那一下再投递一次到游戏窗口，
+	 *  落点恰好又是刚才那个按钮 —— 表现就是保存一次连弹两个「保存成功」。
+	 *  这里记录关闭时刻，供按钮层屏蔽紧接着的幽灵点击。
+	 */
+	public static var lastAlertCloseMs:Float = -1e9;
+
+	/** 原生弹窗刚关闭的这段时间内，忽略按钮点击 */
+	public static function suppressClicks(ms:Float = 500):Bool
+	{
+		return openfl.Lib.getTimer() - lastAlertCloseMs < ms;
+	}
+
 	public static function showPopUp(message:String, title:String, ?onOk:()->Void):Void
 	{
 		#if android
-		AndroidTools.showAlertDialog(title, message, {name: "OK", func: onOk != null ? onOk : null}, null);
+		AndroidTools.showAlertDialog(title, message, {name: "OK", func: function() {
+			lastAlertCloseMs = openfl.Lib.getTimer();
+			if (onOk != null) onOk();
+		}}, null);
 		#else
 		FlxG.stage.window.alert(message, title);
+		lastAlertCloseMs = openfl.Lib.getTimer();
 		if (onOk != null) onOk();
 		#end
 	}
@@ -524,11 +543,18 @@ class CoolUtil
 	{
 		#if android
 		AndroidTools.showAlertDialog(title, message,
-			{name: Language.get("confirm_button"), func: onConfirm},
-			{name: Language.get("cancel_button"), func: onCancel != null ? onCancel : function() {}}
+			{name: Language.get("confirm_button"), func: function() {
+				lastAlertCloseMs = openfl.Lib.getTimer();
+				onConfirm();
+			}},
+			{name: Language.get("cancel_button"), func: function() {
+				lastAlertCloseMs = openfl.Lib.getTimer();
+				if (onCancel != null) onCancel();
+			}}
 		);
 		#else
 		FlxG.stage.window.alert(message, title);
+		lastAlertCloseMs = openfl.Lib.getTimer();
 		if (onCancel != null) onCancel();
 		#end
 	}

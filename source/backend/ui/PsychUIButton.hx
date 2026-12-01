@@ -69,6 +69,10 @@ class PsychUIButton extends FlxSpriteGroup
 
 	function tryClick():Void
 	{
+		// 原生弹窗刚关掉时，Android 可能把「点确定」那一下重投到游戏窗口，
+		// 落点常常就是同一个按钮（保存按钮）。这段时间内直接忽略。
+		if (backend.CoolUtil.suppressClicks()) return;
+
 		var now:Float = openfl.Lib.getTimer();
 		if (now - _lastClickMs < CLICK_DEBOUNCE_MS) return;
 		_lastClickMs = now;
