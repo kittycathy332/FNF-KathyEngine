@@ -44,7 +44,7 @@ import haxe.io.BytesInput;
 	public var hitboxImageFit:String = 'Stretch'; // Stretch / Fit / Fill
 	public var hitboxImageTint:Bool = true; // 自定义图片是否按轨道颜色着色
 	public var hitboxRGB:Array<FlxColor> = [0xFF00FFFF, 0xFF12FA05, 0xFFF9393F, 0xFFC24B99]; // RGB 配色模式下的四轨颜色
-	public var fpsRework:Bool = false;
+	public var fpsRework:Bool = false; // 已弃用：保留字段以兼容旧存档/脚本，实际帧率统一由 framerate 同步
 	
 	public var downScroll:Bool = false;
 	public var middleScroll:Bool = false;
@@ -1028,21 +1028,9 @@ class ClientPrefs {
 			}
 			#end
 
-			if (data.fpsRework)
-				FlxG.stage.window.frameRate = data.framerate;
-			else
-			{
-				if (data.framerate > FlxG.drawFramerate)
-				{
-					FlxG.updateFramerate = data.framerate;
-					FlxG.drawFramerate = data.framerate;
-				}
-				else
-				{
-					FlxG.drawFramerate = data.framerate;
-					FlxG.updateFramerate = data.framerate;
-				}
-			}
+			// 同步 Flixel 的 update/draw 帧率；drawFramerate 的 setter 会一并设置窗口 frameRate。
+			FlxG.updateFramerate = data.framerate;
+			FlxG.drawFramerate = data.framerate;
 		}
 
 		if(FlxG.save.data.gameplaySettings != null)

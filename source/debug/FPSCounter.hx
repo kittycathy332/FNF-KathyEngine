@@ -41,10 +41,6 @@ class FPSCounter extends Sprite
 	@:noCompletion private var ringWrite:Int = 0;
 	@:noCompletion private var ringCount:Int = 0;
 
-	@:noCompletion private var lastFramerateUpdateTime:Float;
-	@:noCompletion private var updateTime:Int;
-	@:noCompletion private var framesCount:Int;
-	@:noCompletion private var prevTime:Int;
 	@:noCompletion private var currentTime:Float;
 	@:noCompletion private var cacheCount:Int;
 
@@ -142,10 +138,6 @@ class FPSCounter extends Sprite
 		ringWrite = 0;
 		ringCount = 0;
 
-		lastFramerateUpdateTime = Timer.stamp();
-		prevTime = Lib.getTimer();
-		updateTime = prevTime + 500;
-		framesCount = 0;
 		currentTime = 0;
 		cacheCount = 0;
 
@@ -618,21 +610,6 @@ class FPSCounter extends Sprite
 			lastObjectCountUpdate = Timer.stamp();
 		}
 
-		if (ClientPrefs.data.fpsRework)
-		{
-			if (FlxG.stage.window.frameRate != ClientPrefs.data.framerate && FlxG.stage.window.frameRate != FlxG.game.focusLostFramerate)
-				FlxG.stage.window.frameRate = ClientPrefs.data.framerate;
-
-			var nowTime = openfl.Lib.getTimer();
-			framesCount++;
-
-			if (nowTime >= updateTime)
-			{
-				framesCount = 0;
-				prevTime = nowTime;
-				updateTime = nowTime + 500;
-			}
-		}
 	}
 
 	private function countObjects(state:FlxState, depth:Int = 0):Int

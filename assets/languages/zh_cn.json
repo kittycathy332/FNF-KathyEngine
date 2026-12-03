@@ -337,7 +337,6 @@
   "shaders_name": "着色器",
   "gpu_caching_name": "GPU 缓存",
   "framerate_name": "帧率",
-  "fps_rework_name": "FPS 优化",
   "visuals_menu_title": "视觉设置",
   "visuals_menu_rpc": "视觉设置菜单",
   "noteskin_name": "音符皮肤：",

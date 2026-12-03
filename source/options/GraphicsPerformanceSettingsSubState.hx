@@ -285,11 +285,7 @@ class GraphicsPerformanceSettingsSubState extends BaseOptionsMenu
 			'hideMissedNotes',
 			BOOL);
 		addOption(option);
-		option = new Option(Language.get('fps_rework'),
-			Language.get("fps_rework_desc"),
-			'fpsRework',
-			BOOL);
-		addOption(option);
+
 
 			// 图片资源加载失败时，就地显示「L 形角标 + 缺失路径」占位标记
 
@@ -440,24 +436,9 @@ class GraphicsPerformanceSettingsSubState extends BaseOptionsMenu
 
 	function onChangeFramerate()
 	{
-		if(ClientPrefs.data.framerate > FlxG.drawFramerate)
-		{
-			ClientPrefs.data.fpsRework ? 
-				FlxG.stage.window.frameRate = ClientPrefs.data.framerate :
-				{
-					FlxG.updateFramerate = ClientPrefs.data.framerate;
-					FlxG.drawFramerate = ClientPrefs.data.framerate;
-				};
-		}
-		else
-		{
-			ClientPrefs.data.fpsRework ?
-				FlxG.stage.window.frameRate = ClientPrefs.data.framerate :
-				{
-					FlxG.drawFramerate = ClientPrefs.data.framerate;
-					FlxG.updateFramerate = ClientPrefs.data.framerate;
-				};
-		}
+		// update 必须先于 draw 设置，避免 Flixel 的"draw 不能高于 update"警告
+		FlxG.updateFramerate = ClientPrefs.data.framerate;
+		FlxG.drawFramerate = ClientPrefs.data.framerate;
 	}
 
 	override function destroy()

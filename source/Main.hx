@@ -257,11 +257,10 @@ class Main extends Sprite
 		if (fps <= 0)
 			return;
 		FlxG.stage.window.frameRate = fps;
-		if (!ClientPrefs.data.fpsRework)
-		{
-			FlxG.drawFramerate = fps;
-			FlxG.updateFramerate = fps;
-		}
+		// 回前台时必须同步 Flixel 的 update/draw，
+		// 否则窗口按高刷推进、逻辑/绘制还停在旧帧率，会出现节奏断层。
+		FlxG.updateFramerate = fps;
+		FlxG.drawFramerate = fps;
 	}
 	#end
 
@@ -1231,14 +1230,9 @@ class Main extends Sprite
 	{
 		if (Controls.instance.justReleased('fullscreen'))
 		{
+			// 交给 Lime/OpenFL 处理全屏切换：手动改窗口尺寸在高 DPI / 多显示器下
+			// 会把全屏窗口缩成半屏，或打断全屏过渡。
 			FlxG.fullscreen = !FlxG.fullscreen;
-			// 切换全屏后修复分辨率
-			#if (cpp && windows)
-			haxe.Timer.delay(function()
-			{
-				backend.Native.fixFullscreenResolution();
-			}, 50);
-			#end
 		}
 
 		// F3键切换日志显示

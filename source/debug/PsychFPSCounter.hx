@@ -39,10 +39,6 @@ class PsychFPSCounter extends TextField
 	public var memoryMegas(get, never):Float;
 
 	@:noCompletion private var times:Array<Float>;
-	@:noCompletion private var lastFramerateUpdateTime:Float;
-	@:noCompletion private var updateTime:Int;
-	@:noCompletion private var framesCount:Int;
-	@:noCompletion private var prevTime:Int;
 
 	public var os:String = '';
 
@@ -78,9 +74,6 @@ class PsychFPSCounter extends TextField
 		_lastBuiltText = text;
 
 		times = [];
-		lastFramerateUpdateTime = Timer.stamp();
-		prevTime = Lib.getTimer();
-		updateTime = prevTime + 500;
 
 		_lastMemQueryTime = Timer.stamp();
 		_lastTextUpdateTime = Timer.stamp();
@@ -148,55 +141,21 @@ class PsychFPSCounter extends TextField
 	var deltaTimeout:Float = 0.0;
 	private override function __enterFrame(deltaTime:Float):Void
 	{
-		// 节流后的帧计数逻辑 — 和 Kathy 模式一致，0.5 秒算一次 FPS
-		if (ClientPrefs.data.fpsRework)
+		// FPS 计算逻辑（环形数组）
+		final nowMs:Float = haxe.Timer.stamp() * 1000;
+		times.push(nowMs);
+		while (times[0] < nowMs - 1000)
+			times.shift();
+
+		// updateText 内部已有 0.5s 节流，这里直接调也不会每帧重建文本
+		if (deltaTimeout < 50)
 		{
-			// Flixel keeps reseting this to 60 on focus gained
-			if (FlxG.stage.window.frameRate != ClientPrefs.data.framerate && FlxG.stage.window.frameRate != FlxG.game.focusLostFramerate)
-				FlxG.stage.window.frameRate = ClientPrefs.data.framerate;
-
-			var currentTime = openfl.Lib.getTimer();
-			framesCount++;
-
-			if (currentTime >= updateTime)
-			{
-				var elapsed = currentTime - prevTime;
-				currentFPS = Math.ceil((framesCount * 1000) / elapsed);
-				framesCount = 0;
-				prevTime = currentTime;
-				updateTime = currentTime + 500;
-			}
-
-			// Set Update and Draw framerate to the current FPS every 1.5 second to prevent "slowness" issue
-			// 离线渲染期间必须跳过：改 updateFramerate 会让 FlxG.elapsed 偏离 1/fps（倒计时加速），
-			// 改 drawFramerate 的 setter 会重写 _maxAccumulation（一帧多 step → 丢帧）。
-			if (!backend.RenderClock.active
-				&& (FlxG.updateFramerate >= currentFPS + 5 || FlxG.updateFramerate <= currentFPS - 5)
-				&& haxe.Timer.stamp() - lastFramerateUpdateTime >= 1.5
-				&& currentFPS >= 30)
-			{
-				FlxG.updateFramerate = FlxG.drawFramerate = currentFPS;
-				lastFramerateUpdateTime = haxe.Timer.stamp();
-			}
+			deltaTimeout += deltaTime;
+			return;
 		}
-		else
-		{
-			// 原始 FPS 计算逻辑（环形数组，已被下面的帧内逻辑替换）
-			final nowMs:Float = haxe.Timer.stamp() * 1000;
-			times.push(nowMs);
-			while (times[0] < nowMs - 1000)
-				times.shift();
 
-			// updateText 内部已有 0.5s 节流，这里直接调也不会每帧重建文本
-			if (deltaTimeout < 50)
-			{
-				deltaTimeout += deltaTime;
-				return;
-			}
-
-			currentFPS = times.length < FlxG.updateFramerate ? times.length : FlxG.updateFramerate;
-			deltaTimeout = 0.0;
-		}
+		currentFPS = times.length < FlxG.updateFramerate ? times.length : FlxG.updateFramerate;
+		deltaTimeout = 0.0;
 
 		updateText();
 	}
