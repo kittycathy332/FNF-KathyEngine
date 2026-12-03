@@ -1,6 +1,8 @@
 package states;
 
 import objects.AttachedSprite;
+import objects.VideoSprite;
+import openfl.utils.Assets as OpenFlAssets;
 
 class CreditsState extends MusicBeatState
 {
@@ -16,6 +18,20 @@ class CreditsState extends MusicBeatState
 	var descBox:AttachedSprite;
 
 	var offsetThing:Float = -75;
+
+	var previewImage:FlxSprite = null;
+	#if VIDEOS_ALLOWED
+	var previewVideo:VideoSprite = null;
+	var previewSized:Bool = false;
+	var videoFadeTween:FlxTween = null;
+	var cachedVideo:VideoSprite = null;
+	var cachedVideoPath:String = '';
+	var previewVideoPath:String = '';
+	#end
+
+	/** 二级标题标记：credit[6] == 'h2'；其它非空值表示 credit 图标所在子目录。 */
+	static inline function rowMeta(c:Array<String>):String
+		return (c != null && c.length > 6 && c[6] != null) ? c[6] : null;
 
 	override function create()
 	{
@@ -38,8 +54,8 @@ class CreditsState extends MusicBeatState
 		#end
 
 		var defaultList:Array<Array<String>> = [ //Name - Icon name - Description - Link - BG Color
-			['Kathy Engine Team?'],
-			['KittyCathy332',			'kathy',             'Head of Kathy Engine',                       'https://space.bilibili.com/392569149',		'D6C560'],
+			['Kathy Engine Members'],
+			['KittyCathy',			'kathy',             'Head of Kathy Engine',                       'https://space.bilibili.com/392569149',		'D6C560'],
 			[''],
 			['Mobile Porting Team'],
 			['HomuHomu833',			'homura',             'Head Porter of Psych Engine and Author of linc_luajit-rewriten',                       'https://youtube.com/@HomuHomu833',		'FFE7C0'],
@@ -72,8 +88,46 @@ class CreditsState extends MusicBeatState
 			["evilsk8r",			"evilsk8r",			"Artist of Friday Night Funkin'",							"https://x.com/evilsk8r",			"5ABD4B"],
 			["kawaisprite",			"kawaisprite",		"Composer of Friday Night Funkin'",							"https://x.com/kawaisprite",		"378FC7"],
 			[""],
-			["Psych Engine Discord"],
-			["Join the Psych Ward!", "discord", "", "https://discord.gg/2ka77eMXDv", "5165F6"]
+			// ["Psych Engine Discord"],
+			// ["Join the Psych Ward!", "discord", "", "https://discord.gg/2ka77eMXDv", "5165F6"]
+			[''],
+			['- Special Thanks -'],
+			['LS_Xenith',			'xenith',			'Moral Support',					'https://github.com/LSVoiid',						'6959CD'],
+			[''],
+			['NovaFlare Engine',	'',	'',	'',	'',	null, 'h2'],
+			['Beihu',				'beihu',			'Main Programmer',					'https://space.bilibili.com/511083372',			'FFC0CB', null, 'NovaFlareEngine'],
+			['MaoPou',				'maopou',			'Programmer',						'https://space.bilibili.com/1548393523',		'FFFFFF', null, 'NovaFlareEngine'],
+			['VapireMox',			'vapiremox',		'hscript-iris-improved Developer',	'https://github.com/VapireMox',					'090C1A', null, 'NovaFlareEngine'],
+			['Kangel',				'kangel',			'Programmer',						'https://github.com/kangeluwu',					'FFFFFF', null, 'NovaFlareEngine'],
+			['Chiny',				'chiny',			'Credit state logic creator',		'https://space.bilibili.com/3493288327777064', 	'800080', null, 'NovaFlareEngine'],
+			['TieGuo',				'tieguo',			'Ex-Programmer',					'https://space.bilibili.com/401733211',			'FF6600', null, 'NovaFlareEngine'],
+			['Careful_Scarf_487',	'Careful_Scarf_487', 'Main Artist',						'https://b23.tv/DQ1a0jO',						'990000', null, 'NovaFlareEngine'],
+			['MengQi',				'mengqi',			'Artist',							'https://space.bilibili.com/2130239542',		'9B5A67', null, 'NovaFlareEngine'],
+			['AZjessica',			'AZjessica',		'Artist',							'https://b23.tv/GyqgrAO',						'DE444B', null, 'NovaFlareEngine'],
+			['Ben Eyre',			'beneyre',			'FreePlay/Credit state artist',		'https://b23.tv/cB2uujD',						'FFCDA4', null, 'NovaFlareEngine'],
+			['als',					'als',				'Open screen animation support',	'https://b23.tv/mNNX8R8',						'FF0000', null, 'NovaFlareEngine'],
+			['blockDDDdark',		'ddd',				'Engine sound effort support',		'https://space.bilibili.com/401733211',			'5123A0', null, 'NovaFlareEngine'],
+			[''],
+			['JS Engine',			'',	'',	'',	'',	null, 'h2'],
+			['Jordan Santiago',		'jor',				'Coded everything into JS Engine',	'https://twitter.com/JordansTweetsYT',		'FF9300', null, 'JSEngine'],
+			['Stinko',				'stinkern',			'Coder',							'https://stinkernn.carrd.co/',				'555555', null, 'JSEngine'],
+			['Moxie-Coder',			'moxie',			'Coder',							'https://github.com/moxie-coder',			'33B3BB', null, 'JSEngine'],
+			['Denpa Engine',		'denpeak',			'Crossfade code used for this engine','https://github.com/UmbratheUmbreon/PublicDenpaEngine', 'FF9300', null, 'JSEngine'],
+			['HRK. EXEX',			'hrk',				'Old video rendering mode,\nnote skipping and rating popup recycling', 'https://www.youtube.com/@HRK_EXEX/featured', '01F8FF', null, 'JSEngine'],
+			['Buateds',				'buated',			'Initial idea of Rendering Mode',	'https://www.youtube.com/@buateds/featured','8E4016', null, 'JSEngine'],
+			['SomeGuyWhoLovesCoding','sgwlc',			'Chart loading rewrite and Rendering Mode port','https://www.youtube.com/channel/UCMSusVA3DY-4EtiGP4zKAJA', 'FFBD40', null, 'JSEngine'],
+			['Betopia',				'nothing',			'Freeplay Search bar creator',	'https://www.youtube.com/channel/UCfjyz9xRhZiRbLMteQloVeg', 'FFFFFF', null, 'JSEngine'],
+			['CDEV Engine',			'cdev',				'Update Screen Creator',			'https://github.com/Core5570RYT/FNF-CDEV-Engine', '00427B', null, 'JSEngine'],
+			['NotMagniill',			'magniill',			'Sustain Note Splashes code',		'https://github.com/notmagniill',			'FFBD40', null, 'JSEngine'],
+			['chromasen',			'chromasen',		'Windows Notification Event code','https://www.youtube.com/channel/UCgGk4oZt3We-ktkEOV9HY1Q', 'FFFFFF', null, 'JSEngine'],
+			['Erizur',				'Erizur',			'Cross-Platform Notification Event code','https://www.youtube.com/channel/UCdCAaQzt9yOGfFM0gJDJ4bQ', 'FFFFFF', null, 'JSEngine'],
+			['Slushi (Andres)',		'slushi',			'Working Notification Event code','https://github.com/Slushi-Github/Slushi-Engine/tree/main', '8FD9D1', null, 'JSEngine'],
+			['Nael2xd',				'nael',				'Note Multiplier, Notifications,\nChart Editor Autosave and Crash UI', 'https://www.youtube.com/@Nael2xd', '880000', null, 'JSEngine'],
+			[''],
+			['OS Engine',			'',	'',	'',	'',	null, 'h2'],
+			['notweuz_',			'weuz',				'Main Programmer of OS Engine',	'https://twitter.com/notweuz_',			'8633F2', null, 'OSEngine'],
+			['nelifs',				'nelifs',			'Second Programmer and Designer of OS Engine', 'https://github.com/nelifs', '1C1C1C', null, 'OSEngine'],
+			['Cooljer',				'cooljer',			'Main Artist of OS Engine',		'https://twitter.com/cooljer_',				'3360F2', null, 'OSEngine'],
 		];
 		
 		for(i in defaultList)
@@ -81,11 +135,28 @@ class CreditsState extends MusicBeatState
 	
 		for (i => credit in creditsStuff)
 		{
+			var meta:String = rowMeta(credit);
+			var isSub:Bool = meta == 'h2';
+			var folder:String = (meta != null && !isSub) ? meta : null;
 			var isSelectable:Bool = !unselectableCheck(i);
 			var optionText:Alphabet = new Alphabet(FlxG.width / 2, 300, credit[0], !isSelectable);
 			optionText.isMenuItem = true;
 			optionText.targetY = i;
 			optionText.changeX = false;
+			// 缩小行距，同屏显示更多条目；大标题字体本身保持不变
+			optionText.distancePerItem.y = 82;
+			if (isSelectable)
+			{
+				optionText.scaleX = 0.72;
+				optionText.scaleY = 0.72;
+			}
+			else if (isSub)
+			{
+				// Alphabet 的居中偏移在设 alignment 时按当时 scale 计算，必须先缩放再对齐
+				optionText.scaleX = 0.85;
+				optionText.scaleY = 0.85;
+				optionText.alignment = CENTERED;
+			}
 			optionText.snapToPosition();
 			grpOptions.add(optionText);
 
@@ -97,7 +168,8 @@ class CreditsState extends MusicBeatState
 				var str:String = 'credits/missing_icon';
 				if(credit[1] != null && credit[1].length > 0)
 				{
-					var fileName = 'credits/' + credit[1];
+					var sub:String = (folder != null && folder.length > 0) ? folder + '/' : '';
+					var fileName = 'credits/' + sub + credit[1];
 					if (Paths.fileExists('images/$fileName.png', IMAGE)) str = fileName;
 					else if (Paths.fileExists('images/$fileName-pixel.png', IMAGE)) str = fileName + '-pixel';
 				}
@@ -106,7 +178,7 @@ class CreditsState extends MusicBeatState
 				if(str.endsWith('-pixel')) icon.antialiasing = false;
 				icon.xAdd = optionText.width + 10;
 				icon.sprTracker = optionText;
-	
+
 				// using a FlxGroup is too much fuss!
 				iconArray.push(icon);
 				add(icon);
@@ -114,7 +186,7 @@ class CreditsState extends MusicBeatState
 
 				if(curSelected == -1) curSelected = i;
 			}
-			else optionText.alignment = CENTERED;
+			else if (!isSub) optionText.alignment = CENTERED;
 		}
 		
 		descBox = new AttachedSprite();
@@ -150,6 +222,18 @@ class CreditsState extends MusicBeatState
 			FlxG.sound.music.volume += 0.5 * elapsed;
 		}
 
+		#if VIDEOS_ALLOWED
+		// onFormatSetup 可能在 VideoSprite 构造时就已触发；这里兜底把预览缩到固定尺寸
+		if (!previewSized && previewVideo != null && previewVideo.videoSprite != null
+			&& previewVideo.videoSprite.bitmap.bitmapData != null)
+		{
+			previewVideo.videoSprite.setGraphicSize(300);
+			previewVideo.videoSprite.updateHitbox();
+			centerVideoPreview();
+			previewSized = true;
+		}
+		#end
+
 		if(!quitting)
 		{
 			if(creditsStuff.length > 1)
@@ -159,6 +243,13 @@ class CreditsState extends MusicBeatState
 
 				var upP = controls.UI_UP_P;
 				var downP = controls.UI_DOWN_P;
+
+				// 鼠标滚轮：向上滚 = 上一项，与上下键方向一致
+				if (FlxG.mouse.wheel != 0)
+				{
+					changeSelection(-shiftMult * FlxG.mouse.wheel);
+					holdTime = 0;
+				}
 
 				if (upP)
 				{
@@ -190,8 +281,12 @@ class CreditsState extends MusicBeatState
 			if (controls.BACK)
 			{
 				FlxG.sound.play(Paths.sound('cancelMenu'));
-				MusicBeatState.switchState(new MainMenuState());
 				quitting = true;
+				if (previewTimer != null) { previewTimer.cancel(); previewTimer = null; }
+				#if VIDEOS_ALLOWED
+				clearPreview();
+				#end
+				MusicBeatState.switchState(new MainMenuState());
 			}
 		}
 		
@@ -216,6 +311,188 @@ class CreditsState extends MusicBeatState
 	}
 
 	var moveTween:FlxTween = null;
+	var previewTimer:FlxTimer = null;
+
+	function schedulePreview():Void
+	{
+		// 快速滚动时不要每行都创建/销毁视频（hxvlc 解码上下文反复重建会报错）
+		if (previewTimer != null) previewTimer.cancel();
+		previewTimer = new FlxTimer().start(0.05, function(_:FlxTimer) {
+			previewTimer = null;
+			if (!quitting) updatePreview();
+		});
+	}
+
+	#if VIDEOS_ALLOWED
+	function centerVideoPreview():Void
+	{
+		if (previewVideo == null || previewVideo.videoSprite == null) return;
+		// hxvlc 的 bitmap 挂在 OpenFL 顶层，用的是绝对舞台坐标；
+		// 因此直接给 videoSprite 绝对位置，group 留在 (0,0)，不要再叠一层偏移。
+		previewVideo.videoSprite.x = FlxG.width - 330;
+		previewVideo.videoSprite.y = (FlxG.height - previewVideo.videoSprite.height) / 2;
+	}
+	#end
+
+	function fadeOutPreview():Void
+	{
+		var oldImg:FlxSprite = previewImage;
+		previewImage = null;
+		#if VIDEOS_ALLOWED
+		var oldVid:VideoSprite = previewVideo;
+		previewVideo = null;
+		#end
+
+		if (oldImg != null)
+			FlxTween.tween(oldImg, {alpha: 0}, 0.18, {ease: FlxEase.sineIn, onComplete: function(_) {
+				remove(oldImg);
+				oldImg.destroy();
+			}});
+		#if VIDEOS_ALLOWED
+		if (oldVid != null)
+		{
+			// 不销毁解码上下文：缓存起来，回到该条目直接复用，避免 hxvlc 反复 new/destroy
+			cachedVideo = oldVid;
+			cachedVideoPath = previewVideoPath;
+			// hxvlc 的内部 bitmap.visible=false，真正显示的是 FlxVideoSprite（FlxSprite）
+			var vs = oldVid.videoSprite;
+			if (videoFadeTween != null) { videoFadeTween.cancel(); videoFadeTween = null; }
+			if (vs != null)
+			{
+				videoFadeTween = FlxTween.num(vs.alpha, 0, 0.18, {ease: FlxEase.sineIn, onComplete: function(_:FlxTween) {
+					if (cachedVideo != oldVid) return; // 期间已回来复用了，别把它停掉
+					remove(oldVid);
+					oldVid.pause();
+				}}, function(v:Float) { vs.alpha = v; });
+			}
+			else FlxTween.tween(oldVid, {alpha: 0}, 0.18, {ease: FlxEase.sineIn, onComplete: function(_) {
+				if (cachedVideo != oldVid) return;
+				remove(oldVid);
+				oldVid.pause();
+			}});
+		}
+		#end
+	}
+
+	function showBigIcon(folder:String, icon:String):Bool
+	{
+		var big:String = 'credits/$folder/bigIcon/$icon';
+		if (!Paths.fileExists('images/$big.png', IMAGE)) return false;
+
+		previewImage = new FlxSprite(FlxG.width - 330, 0);
+		previewImage.loadGraphic(Paths.image(big));
+		previewImage.setGraphicSize(300);
+		previewImage.updateHitbox();
+		previewImage.y = (FlxG.height - previewImage.height) / 2;
+		previewImage.alpha = 0;
+		add(previewImage);
+		FlxTween.tween(previewImage, {alpha: 1}, 0.25, {ease: FlxEase.sineOut});
+		return true;
+	}
+
+	function clearPreview():Void
+	{
+		if (previewImage != null)
+		{
+			remove(previewImage);
+			previewImage.destroy();
+			previewImage = null;
+		}
+		#if VIDEOS_ALLOWED
+		if (cachedVideo != null)
+		{
+			remove(cachedVideo);
+			cachedVideo.destroy();
+			cachedVideo = null;
+			cachedVideoPath = '';
+		}
+		if (previewVideo == null) return;
+		remove(previewVideo);
+		previewVideo.destroy();
+		previewVideo = null;
+		#end
+	}
+
+	function updatePreview():Void
+	{
+		fadeOutPreview();
+		#if VIDEOS_ALLOWED
+		previewSized = false;
+		#end
+		var c:Array<String> = creditsStuff[curSelected];
+		var folder:String = rowMeta(c);
+		if (folder == null || folder == 'h2' || c.length < 2 || c[1] == null || c[1].length == 0) return;
+
+		#if VIDEOS_ALLOWED
+		var path:String = Paths.video('credits/$folder/${c[1]}');
+		var hasVideo:Bool = false;
+		#if sys
+		hasVideo = FileSystem.exists(path);
+		#else
+		hasVideo = OpenFlAssets.exists(path);
+		#end
+		if (hasVideo)
+		{
+			// 先铺一张大图兜底：即使视频设备不支持/解码失败，右侧也不会是空的
+			showBigIcon(folder, c[1]);
+
+			if (cachedVideo != null && cachedVideoPath == path)
+			{
+				previewVideo = cachedVideo;
+				cachedVideo = null;
+				previewVideoPath = path;
+				add(previewVideo);
+				FlxTween.cancelTweensOf(previewVideo);
+				var vs = previewVideo.videoSprite;
+				if (vs != null)
+				{
+					if (videoFadeTween != null) { videoFadeTween.cancel(); videoFadeTween = null; }
+					vs.alpha = 0;
+					videoFadeTween = FlxTween.num(0, 1, 0.25, {ease: FlxEase.sineOut}, function(v:Float) { vs.alpha = v; });
+				}
+				previewVideo.alpha = 1;
+				centerVideoPreview();
+				previewVideo.play();
+				previewSized = true;
+				return;
+			}
+
+			previewVideoPath = path;
+			previewVideo = new VideoSprite(path, true, false, true);
+			previewVideo.setPosition(0, 0);
+			if (previewVideo.videoSprite != null)
+			{
+				previewVideo.videoSprite.setGraphicSize(300);
+				previewVideo.videoSprite.updateHitbox();
+				previewVideo.videoSprite.bitmap.onFormatSetup.add(function() {
+					if (previewVideo == null || previewVideo.videoSprite == null) return;
+					previewVideo.videoSprite.setGraphicSize(300);
+					previewVideo.videoSprite.updateHitbox();
+					centerVideoPreview();
+				});
+			}
+			var vs = previewVideo.videoSprite;
+			if (vs != null)
+			{
+				if (videoFadeTween != null) { videoFadeTween.cancel(); videoFadeTween = null; }
+				vs.alpha = 0;
+				videoFadeTween = FlxTween.num(0, 1, 0.25, {ease: FlxEase.sineOut}, function(v:Float) { vs.alpha = v; });
+			}
+			else
+			{
+				previewVideo.alpha = 0;
+				FlxTween.tween(previewVideo, {alpha: 1}, 0.25, {ease: FlxEase.sineOut});
+			}
+			add(previewVideo);
+			previewVideo.play(); // 构造函数只 load，不自动播放（同 PlayState 过场）
+			return;
+		}
+		#end
+
+		// 没有视频时显示 bigIcon 大图（仅 NovaFlareEngine/bigIcon 目录提供）
+		showBigIcon(folder, c[1]);
+	}
+
 	function changeSelection(change:Int = 0)
 	{
 		FlxG.sound.play(Paths.sound('scrollMenu'), 0.4);
@@ -224,6 +501,8 @@ class CreditsState extends MusicBeatState
 			curSelected = FlxMath.wrap(curSelected + change, 0, creditsStuff.length - 1);
 		}
 		while(unselectableCheck(curSelected));
+
+		schedulePreview();
 
 		var newColor:FlxColor = CoolUtil.colorFromString(creditsStuff[curSelected][4]);
 		//trace('The BG color is: $newColor');
@@ -285,6 +564,7 @@ class CreditsState extends MusicBeatState
 	#end
 
 	private function unselectableCheck(num:Int):Bool {
-		return creditsStuff[num].length <= 1;
+		var c:Array<String> = creditsStuff[num];
+		return c.length <= 1 || rowMeta(c) == 'h2';
 	}
 }
