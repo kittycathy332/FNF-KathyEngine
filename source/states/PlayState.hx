@@ -4430,8 +4430,8 @@ tempScore += '${lblScore}: ${songScore}';
 	// → 重建两侧 strums（instant 不播渐入）→ 重排已生成音符 x（按 mustPress 侧 + 新键数）→ 回放键数组随 applyMania 重建。
 	// —— 开局 / change keycount 改键后的键位预览 ——
 	// 样式由 ClientPrefs.data.keyPreviewStyle 决定：
-	//  - 'ek'：EK KeybindShowcase（strum 下方背景块 + 双键位切换淡出）
-	//  - 'le'：LE extraKeyReminders（strum 上方白字黑阴影，逐列延迟上浮淡出；仅非 4 键显示）
+	//  - 'PsychEK'：KeybindShowcase（strum 下方背景块 + 双键位切换淡出）
+	//  - 'Leather'：extraKeyReminders（strum 上方白字黑阴影，逐列延迟上浮淡出；所有键数都生效）
 	// 记录当前在屏的预览对象：快速连续改键（change keycount 高频触发）时先清除旧的，避免叠字重叠
 	public var keyPreviewObjs:Array<FlxBasic> = [];
 
@@ -4452,7 +4452,9 @@ tempScore += '${lblScore}: ${songScore}';
 		// playOpponent 下用操作侧 strums（对手侧）显示键位预览，让玩家知道自己控制的箭头是哪些
 		var sideStrums:FlxTypedGroup<StrumNote> = playerSideStrums();
 		var previewKeys:Int = Std.int(Math.min(sideStrums.members.length, keysArray.length));
-		if (ClientPrefs.data.keyPreviewStyle == 'le' && sideStrums.members.length != 4)
+		// 之前这里额外要求 sideStrums != 4K，导致设置选 LE 时 4K 开局仍走 EK 分支；
+		// 只有谱面中途 change keycount 变成非 4K 才会显示 LE。样式选择应对所有键数一致生效。
+		if (ClientPrefs.data.keyPreviewStyle == 'Leather')
 		{
 			for (i in 0...previewKeys)
 			{

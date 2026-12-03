@@ -361,12 +361,12 @@ class HudSettingsSubState extends BaseOptionsMenu
 
 
 
-		// 键位预览样式（EK KeybindShowcase / LE extraKeyReminders）
+		// 键位预览样式（PsychEK KeybindShowcase / Leather extraKeyReminders；内部值仍为 ek/le，保持存档兼容）
 		option = new Option(Language.get('key_preview_style'),
 			Language.get("key_preview_style_desc"),
 			'keyPreviewStyle',
-			STRING, ['ek', 'le']);
-		option.valueLocalizations = ['ek' => Language.get('key_preview_style_ek'), 'le' => Language.get('key_preview_style_le')];
+			STRING, ['PsychEK', 'Leather']);
+		option.valueLocalizations = ['PsychEK' => Language.get('key_preview_style_psychek'), 'Leather' => Language.get('key_preview_style_leather')];
 		addOption(option);
 		option = new Option(Language.get('remove_the_ms_offset'),
 			Language.get("rm_ms_offset_desc"),
