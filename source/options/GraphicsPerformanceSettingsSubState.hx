@@ -290,11 +290,6 @@ class GraphicsPerformanceSettingsSubState extends BaseOptionsMenu
 			'fpsRework',
 			BOOL);
 		addOption(option);
-			option = new Option(Language.get('resource_caching_on_reload'),
-				Language.get("resource_caching_desc"),
-				'cacheResourcesOnReload',
-				BOOL);
-			addOption(option);
 
 			// 图片资源加载失败时，就地显示「L 形角标 + 缺失路径」占位标记
 

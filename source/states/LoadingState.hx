@@ -81,6 +81,12 @@ class LoadingState extends MusicBeatState
 
 	override function create()
 	{
+		// 加载新内容前先回收上一场景 / 上一首曲的资源。
+		// 否则新旧资源会同时驻留，导致峰值内存翻倍、长时间游玩后越积越多。
+		// 顺序与 P-Slice 的 LoadingState 一致：先清未跟踪的 FlxG.bitmap，再按本地引用表清理。
+		Paths.clearStoredMemory();
+		Paths.clearUnusedMemory();
+
 		persistentUpdate = true;
 		barGroup = new FlxSpriteGroup();
 		add(barGroup);

@@ -67,23 +67,6 @@ class Paths
 
 	public static var dumpExclusions:Array<String> = ['assets/shared/music/freakyMenu.$SOUND_EXT', 'assets/shared/mobile/touchpad/bg.png'];
 
-	/**
-	 * 软清理（仅用于"重新加载时缓存资源=开"时的同曲重玩）：
-	 * 解除 localTrackedAssets 保护列表、清 atlas 缓存，但**保留 currentTrackedAssets/FlxG.bitmap 里的 GPU 纹理**，
-	 * 让重玩能命中缓存加速加载。之所以要解除保护列表：否则这些资源的 contains(key) 恒真，
-	 * 回到菜单后 clearUnusedMemory 无法回收，会重现内存 100MB→500MB 的累积。
-	 * 与 clearStoredMemory 的区别：后者会把未保护的 graphic 一并 destroy（硬清）；本函数不 destroy 任何纹理。
-	 */
-	public static function releaseForSongRestart()
-	{
-		#if debug
-		trace('[CACHE] releaseForSongRestart: 保留 ${Lambda.count(currentTrackedAssets)} 张纹理，解除 localTrackedAssets(${localTrackedAssets.length}) 保护');
-		#end
-		localTrackedAssets = [];
-		_atlasCache = new Map();
-		#if !html5 openfl.Assets.cache.clear("songs"); #end
-	}
-
 	// haya I love you for the base cache dump I took to the max
 	public static function clearUnusedMemory()
 	{
@@ -819,7 +802,12 @@ inline static public function inst(song:String, ?specialInst:String = null, ?mod
 			if (FileSystem.exists(file))
 				bitmap = BitmapData.fromFile(file);
 			else #end if (OpenFlAssets.exists(file, IMAGE))
+			{
 				bitmap = OpenFlAssets.getBitmapData(file);
+				// 只保留 Paths 这一层缓存：位图已由 currentTrackedAssets 接管，
+				// 立刻清掉 OpenFL 资产缓存里的同名条目，避免清理时因双重引用释放不掉。
+				try { OpenFlAssets.cache.clear(file); } catch (e:Dynamic) {}
+			}
 
 			if (bitmap == null)
 			{
@@ -1072,7 +1060,9 @@ inline static public function inst(song:String, ?specialInst:String = null, ?mod
 	// 因此对模组兼容性零影响（模组若仍持有引用，Sound 对象继续存活，只是不再被缓存命中）。
 	// 阈值保守取 24：足以覆盖同时播放的 Inst/Voices + 常用 UI/打击音效，正常游玩几乎不触发。
 	static var _soundLru:Array<String> = [];
-	static inline var SOUND_CACHE_LIMIT:Int = 24;
+	// 完整解码的音频（Inst/Voices 单个可达几十 MB）同时驻留的上限。
+	// 24 个会让峰值内存非常高，降到 8；正在播放/受保护的音频不会被淘汰。
+	static inline var SOUND_CACHE_LIMIT:Int = 8;
 
 	// returnSound 的 key→file 解析缓存（滚动卡顿修复）：
 	// Paths.sound('scrollMenu') 在滚动时每格调用，即便 Sound 已在 currentTrackedSounds 命中，

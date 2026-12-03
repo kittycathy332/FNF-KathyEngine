@@ -72,7 +72,7 @@ import haxe.io.BytesInput;
 	public var holdCoverLimit:Int = 10; // Hold Cover 最大同时显示数量（默认10）
 	public var lowQuality:Bool = false;
 	public var shaders:Bool = true;
-	public var cacheOnGPU:Bool = #if !switch false #else true #end; // GPU Caching made by Raltyro
+	public var cacheOnGPU:Bool = true; // GPU Caching made by Raltyro
 	public var playStatePixelPerfect:Bool = true; // 游戏内所有相机是否启用 pixelPerfectRender（关闭可显著改善全屏/高分辨率滚动性能）
 	public var framerate:Int = 60;
 	public var camZooms:Bool = true;
@@ -377,7 +377,6 @@ import haxe.io.BytesInput;
 	public var useOptimizedNoteLoading:String = 'AUTO'; // OFF / ON / AUTO — AUTO 根据谱面 NPS 自动选择
 	public var requestAdminPrivilege:Bool = false; // 是否请求管理员权限（Windows专用）
 	public var keepSingAnimation:Bool = true; // 保持sing动画不返回idle（用于Hyperactive成就）
-	public var cacheResourcesOnReload:Bool = true; // 重载曲目时缓存资源以加速加载
 	public var forceHoldAnimations:Bool = false; // 箭头命中时只播放一次动画，不依赖hold动画
 	public var timeBarStripes:Bool = false; // 时间条是否显示条纹
 	public var timeBarGradient:Bool = false; // 时间条是否使用渐变（对手色→玩家色，支持Psych与Leather (Legacy)样式）
