@@ -7,7 +7,12 @@ import backend.ClientPrefs;
  *  - '1.0.4'  -> KathyEngine 原生行为（默认）
  *  - '0.7.3'  -> 兼容 PE 0.7.3 旧脚本（默认参数与 0.7.3 一致）
  *  - '0.6.3'  -> 兼容 PE 0.6.3 旧脚本（默认参数与 0.6.3 一致）
- *  - 'auto'   -> 暂时回落到 1.0.4（未来可扩展自动识别）
+ *  - 'auto'   -> 仅用于迁移老存档，等价于 1.0.4（设置界面已移除）
+ *
+ * 严格模式（ClientPrefs.apiMultiVersionCompat=false，默认）：
+ *  只注册目标版本存在的 Psych 原生 API，同名 API 使用目标版本的语义。
+ *  兼容模式（开关打开）：目标版本优先（最后注册，覆盖同名实现），
+ *  再补其它版本独有的 API；KathyEngine 自有扩展始终不受裁剪。
  *
  * 仿照 source/states/editors/ChartingRouter.hx 的设计。
  */
@@ -19,7 +24,75 @@ class LuaCompatRouter
 	public static final VERSION_AUTO:String = 'auto';
 
 	public static final VERSIONS:Array<String> =
-		[VERSION_1_0_4, VERSION_0_7_3, VERSION_0_6_3, VERSION_AUTO];
+		[VERSION_1_0_4, VERSION_0_7_3, VERSION_0_6_3];
+
+	// ===== 版本专属 API 名单（仅 Psych 原生；Kathy 自有扩展不在其中）=====
+	// 0.6.3 有、0.7.3 起改名为 changeDiscordPresence
+	public static final API_063_ONLY:Array<String> = ['changePresence'];
+	// 0.6.3 / 0.7.3 有、1.0.4 移除
+	public static final API_LEGACY:Array<String> =
+		['getScore', 'getHits', 'getMisses', 'getGlobalFromScript', 'setGlobalFromScript'];
+	// 0.7.3 起才有（0.6.3 没有）
+	public static final API_073_PLUS:Array<String> =
+		['changeDiscordPresence', 'runHaxeFunction', 'createCallback', 'createGlobalCallback', 'addHaxeLibrary'];
+	// 1.0.4 新增（0.7.3 不存在）
+	public static final API_104_ONLY:Array<String> =
+	[
+		'loadMultipleFrames', 'updateScoreText',
+		'setCameraScroll', 'setCameraFollowPoint', 'addCameraScroll', 'addCameraFollowPoint',
+		'getCameraScrollX', 'getCameraScrollY', 'getCameraFollowX', 'getCameraFollowY',
+		'addToGroup', 'getTranslationPhrase', 'getFileTranslation'
+	];
+	// 两个官方 0.6.x/0.7.x 中被注释掉、任何官方版本都不存在的旧 shim
+	public static final API_SHIM_ONLY:Array<String> =
+		['getPropertyAdvanced', 'setPropertyAdvanced'];
+
+	/** 严格模式：只暴露 luaCompatVersion 对应的 API。 */
+	public static inline function isStrict():Bool
+		return !ClientPrefs.data.apiMultiVersionCompat;
+
+	/** 目标版本是否允许暴露给定版本专属的 API。 */
+	public static function versionAllowed(version:String):Bool
+	{
+		if (version == VERSION_AUTO) version = VERSION_1_0_4;
+		if (isStrict())
+			return resolveVersion() == version;
+		return true;
+	}
+
+	/**
+	 * 兼容模式下按「其它版本在前、目标版本最后」的顺序注册，
+	 * 让目标版本的实现靠注册顺序覆盖同名回调；严格模式只返回目标版本。
+	 */
+	public static function registrationOrder():Array<String>
+	{
+		var target:String = resolveVersion();
+		if (isStrict()) return [target];
+		var others:Array<String> = [];
+		for (v in VERSIONS)
+			if (v != target) others.push(v);
+		others.push(target);
+		return others;
+	}
+
+	/** 某个 API 是否属于给定版本（Psych 原生口径）。 */
+	public static function apiExistsIn(api:String, version:String):Bool
+	{
+		if (API_063_ONLY.indexOf(api) >= 0) return version == VERSION_0_6_3;
+		if (API_LEGACY.indexOf(api) >= 0) return version == VERSION_0_6_3 || version == VERSION_0_7_3;
+		if (API_073_PLUS.indexOf(api) >= 0) return version != VERSION_0_6_3;
+		if (API_104_ONLY.indexOf(api) >= 0) return version == VERSION_1_0_4;
+		if (API_SHIM_ONLY.indexOf(api) >= 0) return false;
+		return true; // 三个版本共有的 API
+	}
+
+	/** 严格模式下该 API 是否应注册；兼容模式下除官方 shim 外全部注册。 */
+	public static function apiAllowed(api:String):Bool
+	{
+		if (isStrict())
+			return apiExistsIn(api, resolveVersion());
+		return API_SHIM_ONLY.indexOf(api) < 0 ? true : ClientPrefs.data.apiMultiVersionCompat;
+	}
 
 	/** 解析出实际生效的兼容版本（'auto' 暂时映射为 1.0.4）。 */
 	public static function resolveVersion():String
@@ -110,11 +183,24 @@ class LuaCompatRouter
 		};
 	}
 
-	/** precacheImage 是否支持 allowGPU 参数（仅 1.0.4 支持）。 */
+	/** precacheImage 的 allowGPU 参数：0.7.3 与 1.0.4 支持，0.6.3 不支持。 */
 	public static function supportsAllowGPU():Bool
 	{
-		return resolveVersion() == VERSION_1_0_4;
+		return resolveVersion() != VERSION_0_6_3;
 	}
+
+	/** getObjectOrder/setObjectOrder/removeLuaSprite 的 group 参数仅 1.0.4 支持。 */
+	public static inline function supportsGroupArg():Bool
+		return resolveVersion() == VERSION_1_0_4;
+
+	public static inline function is063():Bool
+		return resolveVersion() == VERSION_0_6_3;
+
+	public static inline function is073():Bool
+		return resolveVersion() == VERSION_0_7_3;
+
+	public static inline function is104():Bool
+		return resolveVersion() == VERSION_1_0_4;
 
 	/** 是否为旧版 PE 兼容模式（0.6.3 / 0.7.3）。该模式下引擎 tween 会额外写入 PlayState.modchartTweens，以复现旧版语义。 */
 	public static function isLegacy():Bool

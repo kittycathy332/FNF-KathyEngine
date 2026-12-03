@@ -133,7 +133,8 @@ class ReflectionFunctions
 			else FunkinLua.luaTrace('setPropertyFromGroup: Group/Array $group doesn\'t exist!', false, false, FlxColor.RED);
 			return value;
 		});
-		Lua_helper.add_callback(lua, "addToGroup", function(group:String, tag:String, ?index:Int = -1) {
+		if (LuaCompatRouter.apiAllowed('addToGroup'))
+			Lua_helper.add_callback(lua, "addToGroup", function(group:String, tag:String, ?index:Int = -1) {
 			var obj:FlxSprite = LuaUtils.getObjectDirectly(tag);
 			if(obj == null || obj.destroy == null)
 			{
@@ -160,7 +161,7 @@ class ReflectionFunctions
 				}
 			}
 			else groupOrArray.insert(index, obj);
-		});
+			});
 		Lua_helper.add_callback(lua, "removeFromGroup", function(group:String, ?index:Int = -1, ?tag:String = null, ?destroy:Bool = true) {
 			var obj:FlxSprite = null;
 			if(tag != null)

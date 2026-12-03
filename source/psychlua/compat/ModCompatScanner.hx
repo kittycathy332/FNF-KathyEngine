@@ -57,6 +57,14 @@ class ModCompatScanner
 	public static final SEV_WARN:Int = 1;
 	public static final SEV_ERROR:Int = 2;
 
+	/** 报告文案本地化；{0} 由调用处 replace 填入具体名字。 */
+	static inline function L(key:String, fallback:String, ?arg:String):String
+	{
+		var s:String = OptionsLanguage.get(key, fallback);
+		if (arg != null) s = s.replace('{0}', arg);
+		return s;
+	}
+
 	/** 遍历时跳过的重型资源目录（里面不会放脚本） */
 	static var SKIP_DIRS:Array<String> = ['images', 'sounds', 'music', 'songs', 'fonts', 'videos', '.git'];
 
@@ -150,7 +158,7 @@ class ModCompatScanner
 		var root:String = Paths.mods(modName);
 		if (!sys.FileSystem.exists(root))
 		{
-			report.errors.push('模组目录不存在: ' + root);
+			report.errors.push(L('mod_compat_err_no_dir', 'Mod directory does not exist: {0}', root));
 			return report;
 		}
 
@@ -172,7 +180,7 @@ class ModCompatScanner
 			}
 			catch (e:Dynamic)
 			{
-				report.errors.push('读取失败: ' + rel);
+				report.errors.push(L('mod_compat_err_read', 'Failed to read: {0}', rel));
 				continue;
 			}
 			if (content == null) continue;
@@ -246,7 +254,7 @@ class ModCompatScanner
 			// 未注册：只在「像拼写错误」时报（与某已知 API 名字很接近）
 			var near:String = closestName(name, CompatData.FUNC_MASK);
 			if (near != null)
-				return mk(name, false, SEV_WARN, [], '未在任何版本注册，疑似拼写错误；可能是 "' + near + '"');
+				return mk(name, false, SEV_WARN, [], L('mod_compat_note_typo_func', 'Not registered in any version; possible typo, did you mean "{0}"?', near));
 			return null;
 		}
 
@@ -261,20 +269,20 @@ class ModCompatScanner
 		{
 			if (leRoute == null || leRoute == 'le' || leRoute == 'mixed')
 				return null;
-			return mk(name, false, SEV_WARN, versions, '该函数仅 LE API 运行时提供；当前脚本按 Psych API 运行时加载，会报「函数不存在」。可把 leatherScriptCompat 设为 official/lts，或改用 Psych 对应 API');
+			return mk(name, false, SEV_WARN, versions, L('mod_compat_note_le_only', 'This function is only provided by the LE API runtime; the script is loaded as Psych API and will fail with "function not found". Set leatherScriptCompat to official/lts, or use the Psych equivalent.'));
 		}
 
 		// Psych 独占：LE API 运行时无此函数。脚本会走 LE 运行时（或混合）时报告。
 		if (hasKathy && !hasLe && (has104 || hasLegacy) && (leRoute == 'le' || leRoute == 'mixed'))
 			return mk(name, false, (leRoute == 'le' ? SEV_ERROR : SEV_WARN), versions,
-				'该 Psych 函数在 LE API 运行时下不可用；当前脚本会走 LE 运行时。可把 leatherScriptCompat 设为 off，或改用 LE 对应 API');
+				L('mod_compat_note_psych_le', 'This Psych function is unavailable in the LE API runtime; the script is routed to LE. Set leatherScriptCompat to off, or use the LE equivalent.'));
 
 		if (!has104 && hasLegacy)
-			return mk(name, false, SEV_WARN, versions, 'Psych 1.0 未提供（仅旧版 PE / Kathy 兼容层有）；Kathy 上需把 luaCompatVersion 设为 0.7.3/0.6.3');
+			return mk(name, false, SEV_WARN, versions, L('mod_compat_note_legacy_only', 'Not available in Psych 1.0 (legacy PE / Kathy shim only). Set luaCompatVersion to 0.7.3/0.6.3, or enable "Multi-version API compat".'));
 		if (hasKathy && !has104)
-			return mk(name, false, SEV_ERROR, versions, 'Kathy 独占：Psych 1.0 / Legacy 下不存在，换引擎会直接报「函数不存在」');
+			return mk(name, false, SEV_ERROR, versions, L('mod_compat_note_kathy_func', 'Kathy-only: does not exist in Psych 1.0 / Legacy; switching engines will fail with "function not found".'));
 		if (!hasKathy && has104)
-			return mk(name, false, SEV_ERROR, versions, '当前 Kathy 引擎未提供该函数（可能已移除或改名）');
+			return mk(name, false, SEV_ERROR, versions, L('mod_compat_note_missing_func', 'Not provided by this Kathy engine (possibly removed or renamed).'));
 		return null;
 	}
 
@@ -286,7 +294,7 @@ class ModCompatScanner
 			if (!looksLikeHook(name)) return null;
 			var near:String = closestName(name, CompatData.HOOK_MASK);
 			if (near != null)
-				return mk(name, true, SEV_WARN, [], '该回调钩子在任何版本都不存在，疑似拼写错误；可能是 "' + near + '"');
+				return mk(name, true, SEV_WARN, [], L('mod_compat_note_typo_hook', 'This callback hook does not exist in any version; possible typo, did you mean "{0}"?', near));
 			return null;
 		}
 
@@ -300,11 +308,11 @@ class ModCompatScanner
 			return null;
 
 		if (!has104 && hasLegacy)
-			return mk(name, true, SEV_WARN, versions, 'Psych 1.0 不会调用该回调（仅旧版 PE 有）');
+			return mk(name, true, SEV_WARN, versions, L('mod_compat_note_legacy_hook', 'Psych 1.0 does not call this callback (legacy PE only).'));
 		if (hasKathy && !has104)
-			return mk(name, true, SEV_ERROR, versions, 'Kathy 独有回调：Psych 1.0 / Legacy 下永远不会被触发');
+			return mk(name, true, SEV_ERROR, versions, L('mod_compat_note_kathy_hook', 'Kathy-only callback: never triggered in Psych 1.0 / Legacy.'));
 		if (!hasKathy && has104)
-			return mk(name, true, SEV_ERROR, versions, '当前 Kathy 引擎不会调用该回调');
+			return mk(name, true, SEV_ERROR, versions, L('mod_compat_note_missing_hook', 'This callback is never called by this Kathy engine.'));
 		return null;
 	}
 

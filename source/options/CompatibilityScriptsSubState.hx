@@ -61,6 +61,13 @@ class CompatibilityScriptsSubState extends BaseOptionsMenu
 			psychlua.LuaCompatRouter.VERSIONS.copy());
 		addOption(option);
 
+		// 多版本 API 兼容（默认关闭：严格跟随上面的版本）
+		option = new Option(Language.get('api_multi_version_compat'),
+			Language.get("api_multi_version_compat_desc"),
+			'apiMultiVersionCompat',
+			BOOL);
+		addOption(option);
+
 
 
 		// Leather Engine 脚本 API 兼容模式（所有模组的 scripts// .lua 加载器）

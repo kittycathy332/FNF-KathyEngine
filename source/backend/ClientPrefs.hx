@@ -330,6 +330,9 @@ import haxe.io.BytesInput;
 	// Lua API 兼容版本：决定 setObjectCamera / doTween* / makeAnimatedLuaSprite 等 API 的默认参数与行为
 	// 'auto' = 自动识别（暂时回落到 1.0.4），'1.0.4' = KathyEngine 原生（默认），'0.7.3' / '0.6.3' = 旧版脚本兼容
 	public var luaCompatVersion:String = '1.0.4';
+	// 多版本脚本 API 兼容：关闭（默认）= 严格只暴露 luaCompatVersion 对应版本的 Psych API；
+	// 开启 = 目标版本优先，其它版本独有的 API 其次（KathyEngine 自有扩展始终不受影响）。
+	public var apiMultiVersionCompat:Bool = false;
 	// Leather Engine 脚本 API 兼容模式：
 	// 'off'     = 不启用 LE 脚本层（LE mod 的 scripts/*.lua 不会被加载）
 	// 'auto'    = 自动检测：谱面 format=LEATHER 走 Official 系，LEATHER LTS 走 LTS 系（默认）
@@ -992,6 +995,10 @@ class ClientPrefs {
 		// 兼容重命名：改名前（off→enable）已有玩家存档直接写入字符串 'off'，归一化为 'enable'
 		if (data.rmPerfect == 'off')
 			data.rmPerfect = 'enable';
+
+		// Lua API 版本：选项里的 auto 已移除（等价于 1.0.4），老存档归一化为 1.0.4
+		if (data.luaCompatVersion == 'auto')
+			data.luaCompatVersion = '1.0.4';
 
 		// 键位预览样式重命名：ek/le → PsychEK/Leather（旧存档迁移，未知值回落到默认）
 		if (data.keyPreviewStyle == 'ek')

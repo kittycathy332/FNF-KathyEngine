@@ -26,13 +26,16 @@ class LegacyScriptFunctions
 		// Both delegate to DiscordClient.changePresence with the same scatter params,
 		// so the old name is just an alias.
 		#if DISCORD_ALLOWED
-		Lua_helper.add_callback(lua, "changePresence", function(details:String, ?state:String, ?smallImageKey:String, ?hasStartTimestamp:Bool, ?endTimestamp:Float) {
-			DiscordClient.changePresence(details, state, smallImageKey, hasStartTimestamp, endTimestamp);
-		});
+		if (LuaCompatRouter.apiAllowed('changePresence'))
+			Lua_helper.add_callback(lua, "changePresence", function(details:String, ?state:String, ?smallImageKey:String, ?hasStartTimestamp:Bool, ?endTimestamp:Float) {
+				DiscordClient.changePresence(details, state, smallImageKey, hasStartTimestamp, endTimestamp);
+			});
 		#end
 
 		// 0.6.3 / 0.7.3 cross-script global read/write, removed in current.
 		// Re-implemented by locating the target script in the running lua array.
+		if (LuaCompatRouter.apiAllowed('getGlobalFromScript'))
+		{
 		Lua_helper.add_callback(lua, "getGlobalFromScript", function(luaFile:String, global:String):Dynamic {
 			if(game == null) return null;
 			for (inst in game.luaArray) {
@@ -55,11 +58,13 @@ class LegacyScriptFunctions
 				}
 			}
 		});
+		}
 
 		// 更早期 PE (0.4/0.5) 的静态类属性链访问 API（参数为逗号分隔的 "Class,a,b,c"），
 		// 0.6.3 起已在官方源码中被注释禁用，1.0.4 完全移除。
 		// 补回以兼容极老脚本；仅在旧版兼容模式下注册。
-		if(LuaCompatRouter.isLegacy())
+		// 这两个 API 在任何官方版本都被注释/移除，只作为多版本兼容模式下的额外 shim
+		if(!LuaCompatRouter.isStrict() && LuaCompatRouter.apiAllowed('getPropertyAdvanced'))
 		{
 			Lua_helper.add_callback(lua, "getPropertyAdvanced", function(varsStr:String) {
 				var variables:Array<String> = varsStr.replace(' ', '').split(',');
@@ -91,7 +96,11 @@ class LegacyScriptFunctions
 					Reflect.setProperty(leClass, variables[variables.length-1], value);
 				}
 			});
+		}
 
+		// 同名但语义不同的 API：始终以目标版本为准（兼容模式下目标版本最后注册，故这里只在目标是旧版时注册）。
+		if (!LuaCompatRouter.is104())
+		{
 			// 旧版 PE (0.6.3/0.7.3) 兼容：doTweenZoom 第2参是对象名，zoom该对象的缩放比例；
 			// 1.0.4 改为第2参=camera名，zoom相机本身。老脚本传入对象名时会因误匹配 camera 而行为异常，
 			// 故在 legacy 模式用同名回调覆盖，保持旧语义。
@@ -140,13 +149,8 @@ class LegacyScriptFunctions
 				return false;
 			});
 
-			// 旧版 PE (0.6.3/0.7.3) 兼容：addAnimationByIndices 内部固定 loop=true，
-			// 1.0.4 改为参数默认 loop=false，导致老 mod 制作的非循环动画意外循环播放。
-			// addAnimationByPrefixes 三个版本均未实现，跳过。
-			Lua_helper.add_callback(lua, "addAnimationByIndices", function(obj:String, name:String, prefix:String, indices:Any, framerate:Float = 24, ?loop:Bool = null) {
-				if (loop == null) loop = true; // legacy: always loop
-				return LuaUtils.addAnimByIndices(obj, name, prefix, indices, framerate, loop);
-			});
+			// 注：addAnimationByIndices 在 0.6.3/0.7.3/1.0.4 中 loop 默认均为 false
+			//（0.6.3 另提供 addAnimationByIndicesLoop 表示 loop=true），因此不再覆盖为 true。
 		}
 	}
 }

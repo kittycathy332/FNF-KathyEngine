@@ -174,14 +174,14 @@ class ModCompatCheckerSubState extends MusicBeatSubstate
 		var compat:String = backend.ClientPrefs.data.leatherScriptCompat;
 		if (compat == null || compat.length == 0) compat = 'auto';
 		var prefix:String = (lt != ModCompatScanner.LE_NONE)
-			? 'Leather Engine mod [' + ModCompatScanner.leatherTypeName(lt) + ']  ->  '
-			: 'Psych-family mod  ->  ';
+			? OptionsLanguage.get('mod_compat_le_prefix_le', 'Leather Engine mod').replace('{0}', ModCompatScanner.leatherTypeName(lt)) + '  ->  '
+			: OptionsLanguage.get('mod_compat_le_prefix_psych', 'Psych-family mod') + '  ->  ';
 		if (compat == 'off')
 		{
 			// 全部走 Psych API：LE 模组也值得提示（其脚本可能依赖 LE API）
 			if (lt != ModCompatScanner.LE_NONE)
 			{
-				leInfoText.text = prefix + 'leatherScriptCompat = off：全部脚本按 Psych API 加载，LE API 写法将报「函数不存在」';
+				leInfoText.text = prefix + 'leatherScriptCompat = off: ' + OptionsLanguage.get('mod_compat_le_off', 'All scripts load as Psych API; LE-style calls will fail with "function not found".');
 				leInfoText.color = 0xFFFFD166;
 				leInfoText.visible = true;
 			}
@@ -190,13 +190,13 @@ class ModCompatCheckerSubState extends MusicBeatSubstate
 		}
 		else if (compat == 'official' || compat == 'lts')
 		{
-			leInfoText.text = prefix + 'leatherScriptCompat = ' + compat + '：全部脚本强制走 LE API 运行时';
+			leInfoText.text = prefix + 'leatherScriptCompat = ' + compat + ': ' + OptionsLanguage.get('mod_compat_le_forced', 'All scripts are forced to the LE API runtime.');
 			leInfoText.color = 0xFF67E8F9;
 			leInfoText.visible = true;
 		}
 		else
 		{
-			leInfoText.text = prefix + 'leatherScriptCompat = auto：按脚本内容自动分流（LE API 脚本 → LE 运行时，Psych API 脚本 → Psych 运行时，同一模组可并存）';
+			leInfoText.text = prefix + 'leatherScriptCompat = auto: ' + OptionsLanguage.get('mod_compat_le_auto', 'Scripts are routed by content (LE API scripts -> LE runtime, Psych API scripts -> Psych runtime; both may coexist in one mod).');
 			leInfoText.color = 0xFF67E8F9;
 			leInfoText.visible = true;
 		}

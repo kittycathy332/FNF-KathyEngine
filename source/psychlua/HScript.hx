@@ -152,15 +152,20 @@ class HScript extends Iris
 		super.preset();
 
 		// Some very commonly used classes
-		set('Type', Type);
-		#if sys
-		set('File', File);
-		set('FileSystem', FileSystem);
-		#end
+		// 1.0.4（Iris）新增的类绑定；严格旧版本不暴露
+		if (LuaCompatRouter.apiAllowed('getTranslationPhrase'))
+		{
+			set('Type', Type);
+			#if sys
+			set('File', File);
+			set('FileSystem', FileSystem);
+			#end
+		}
 		set('FlxG', flixel.FlxG);
 		set('FlxMath', flixel.math.FlxMath);
 		set('FlxSprite', flixel.FlxSprite);
-		set('FlxText', flixel.text.FlxText);
+		if (LuaCompatRouter.apiAllowed('getTranslationPhrase'))
+			set('FlxText', flixel.text.FlxText);
 		set('FlxCamera', flixel.FlxCamera);
 		set('PsychCamera', backend.PsychCamera);
 		set('FlxTimer', flixel.util.FlxTimer);
@@ -182,7 +187,8 @@ class HScript extends Iris
 		set('CustomSubstate', CustomSubstate);
 		#if (!flash && sys)
 		set('FlxRuntimeShader', flixel.addons.display.FlxRuntimeShader);
-		set('ErrorHandledRuntimeShader', shaders.ErrorHandledShader.ErrorHandledRuntimeShader);
+		if (LuaCompatRouter.apiAllowed('getTranslationPhrase'))
+			set('ErrorHandledRuntimeShader', shaders.ErrorHandledShader.ErrorHandledRuntimeShader);
 		#end
 		set('ShaderFilter', openfl.filters.ShaderFilter);
 		set('StringTools', StringTools);
@@ -278,6 +284,7 @@ class HScript extends Iris
 			return Reflect.getProperty(controller.justReleased, name) == true;
 		});
 
+		// 旧版 PE（0.6.3/0.7.3）只认四个音符键，不识别自定义物理键；目标版本决定语义
 		set('keyJustPressed', function(name:String = '') {
 			name = name.toLowerCase();
 			switch(name) {
@@ -285,11 +292,10 @@ class HScript extends Iris
 				case 'down': return Controls.instance.NOTE_DOWN_P;
 				case 'up': return Controls.instance.NOTE_UP_P;
 				case 'right': return Controls.instance.NOTE_RIGHT_P;
-				default:
-					if (ExtraFunctions.checkExtraKeyState(name.toUpperCase(), 0)) return true; // 额外键绑定的物理键
-					return Controls.instance.justPressed(name);
 			}
-			return false;
+			if (!LuaCompatRouter.is104()) return false;
+			if (ExtraFunctions.checkExtraKeyState(name.toUpperCase(), 0)) return true;
+			return Controls.instance.justPressed(name);
 		});
 		set('keyPressed', function(name:String = '') {
 			name = name.toLowerCase();
@@ -298,11 +304,10 @@ class HScript extends Iris
 				case 'down': return Controls.instance.NOTE_DOWN;
 				case 'up': return Controls.instance.NOTE_UP;
 				case 'right': return Controls.instance.NOTE_RIGHT;
-				default:
-					if (ExtraFunctions.checkExtraKeyState(name.toUpperCase(), 1)) return true; // 额外键绑定的物理键
-					return Controls.instance.pressed(name);
 			}
-			return false;
+			if (!LuaCompatRouter.is104()) return false;
+			if (ExtraFunctions.checkExtraKeyState(name.toUpperCase(), 1)) return true;
+			return Controls.instance.pressed(name);
 		});
 		set('keyReleased', function(name:String = '') {
 			name = name.toLowerCase();
@@ -311,16 +316,17 @@ class HScript extends Iris
 				case 'down': return Controls.instance.NOTE_DOWN_R;
 				case 'up': return Controls.instance.NOTE_UP_R;
 				case 'right': return Controls.instance.NOTE_RIGHT_R;
-				default:
-					if (ExtraFunctions.checkExtraKeyState(name.toUpperCase(), 2)) return true; // 额外键绑定的物理键
-					return Controls.instance.justReleased(name);
 			}
-			return false;
+			if (!LuaCompatRouter.is104()) return false;
+			if (ExtraFunctions.checkExtraKeyState(name.toUpperCase(), 2)) return true;
+			return Controls.instance.justReleased(name);
 		});
 
 		// For adding your own callbacks
 		// not very tested but should work
 		#if LUA_ALLOWED
+		if (LuaCompatRouter.apiAllowed('createGlobalCallback'))
+		{
 		set('createGlobalCallback', function(name:String, func:Dynamic)
 		{
 			for (script in PlayState.instance.luaArray)
@@ -338,9 +344,11 @@ class HScript extends Iris
 			if(funk != null) funk.addLocalCallback(name, func);
 			else Iris.error('createCallback ($name): 3rd argument is null', this.interp.posInfos());
 		});
+		}
 		#end
 
-		set('addHaxeLibrary', function(libName:String, ?libPackage:String = '') {
+		if (!LuaCompatRouter.isStrict() || !LuaCompatRouter.is063())
+			set('addHaxeLibrary', function(libName:String, ?libPackage:String = '') {
 			try {
 				var str:String = '';
 				if(libPackage.length > 0)
@@ -355,7 +363,8 @@ class HScript extends Iris
 			}
 		});
 		#if LUA_ALLOWED
-		set('parentLua', parentLua);
+		if (!LuaCompatRouter.isStrict() || !LuaCompatRouter.is063())
+			set('parentLua', parentLua);
 
 		set("addTouchPad", (DPadMode:String, ActionMode:String) -> {
 			PlayState.instance.makeLuaTouchPad(DPadMode, ActionMode);
@@ -461,11 +470,26 @@ class HScript extends Iris
 		set('customSubstate', CustomSubstate.instance);
 		set('customSubstateName', CustomSubstate.name);
 
-		set('Function_Stop', LuaUtils.Function_Stop);
-		set('Function_Continue', LuaUtils.Function_Continue);
-		set('Function_StopLua', LuaUtils.Function_StopLua); //doesnt do much cuz HScript has a lower priority than Lua
-		set('Function_StopHScript', LuaUtils.Function_StopHScript);
-		set('Function_StopAll', LuaUtils.Function_StopAll);
+		if (!LuaCompatRouter.isStrict() || !LuaCompatRouter.is063())
+		{
+			set('Function_Stop', LuaUtils.Function_Stop);
+			set('Function_Continue', LuaUtils.Function_Continue);
+			set('Function_StopLua', LuaUtils.Function_StopLua); //doesnt do much cuz HScript has a lower priority than Lua
+			set('Function_StopHScript', LuaUtils.Function_StopHScript);
+			set('Function_StopAll', LuaUtils.Function_StopAll);
+		}
+
+		// 0.7.3 的 tea.SScript 在 HScript 内暴露了这几个场景操作函数，1.0.4 的 Iris 移除了它们
+		if (!LuaCompatRouter.isStrict() || LuaCompatRouter.is073())
+		{
+			var ps:Dynamic = PlayState.instance;
+			set('add', function(obj:Dynamic) { if (ps != null) ps.add(obj); });
+			set('insert', function(index:Int, obj:Dynamic) { if (ps != null) ps.insert(index, obj); });
+			set('remove', function(obj:Dynamic) { if (ps != null) ps.remove(obj); });
+			set('addBehindGF', function(obj:Dynamic) { if (ps != null) ps.addBehindGF(obj); });
+			set('addBehindDad', function(obj:Dynamic) { if (ps != null) ps.addBehindDad(obj); });
+			set('addBehindBF', function(obj:Dynamic) { if (ps != null) ps.addBehindBF(obj); });
+		}
 
 		// [COMPAT] 注册旧版 Psych(0.6.3/0.7.3) 常用顶层短类名，使旧模组无需 import/addHaxeLibrary 即可使用
 		// 仅在别名表对应的当前类能解析到时才注册，避免覆盖已有的同名定义
@@ -514,7 +538,8 @@ class HScript extends Iris
 			return null;
 		});
 		
-		funk.addLocalCallback("runHaxeFunction", function(funcToRun:String, ?funcArgs:Array<Dynamic> = null) {
+		if (LuaCompatRouter.apiAllowed('runHaxeFunction'))
+			funk.addLocalCallback("runHaxeFunction", function(funcToRun:String, ?funcArgs:Array<Dynamic> = null) {
 			if (funk.hscript != null)
 			{
 				final retVal:IrisCall = funk.hscript.call(funcToRun, funcArgs);
@@ -751,7 +776,8 @@ class HScript
 			PlayState.instance.addTextToDebug('HScript is not supported on this platform!', FlxColor.RED);
 			return null;
 		});
-		funk.addLocalCallback("runHaxeFunction", function(funcToRun:String, ?funcArgs:Array<Dynamic> = null) {
+		if (LuaCompatRouter.apiAllowed('runHaxeFunction'))
+			funk.addLocalCallback("runHaxeFunction", function(funcToRun:String, ?funcArgs:Array<Dynamic> = null) {
 			PlayState.instance.addTextToDebug('HScript is not supported on this platform!', FlxColor.RED);
 			return null;
 		});

@@ -474,21 +474,23 @@ class FunkinLua {
 				LuaUtils.loadFrames(spr, image, spriteType);
 			}
 		});
-		Lua_helper.add_callback(lua, "loadMultipleFrames", function(variable:String, images:Array<String>) {
-			var split:Array<String> = variable.split('.');
-			var spr:FlxSprite = LuaUtils.getObjectDirectly(split[0]);
-			if(split.length > 1) {
-				spr = LuaUtils.getVarInArray(LuaUtils.getPropertyLoop(split), split[split.length-1]);
-			}
+		if (LuaCompatRouter.apiAllowed('loadMultipleFrames'))
+			Lua_helper.add_callback(lua, "loadMultipleFrames", function(variable:String, images:Array<String>) {
+				var split:Array<String> = variable.split('.');
+				var spr:FlxSprite = LuaUtils.getObjectDirectly(split[0]);
+				if(split.length > 1) {
+					spr = LuaUtils.getVarInArray(LuaUtils.getPropertyLoop(split), split[split.length-1]);
+				}
 
-			if(spr != null && images != null && images.length > 0)
-			{
-				spr.frames = Paths.getMultiAtlas(images);
-			}
-		});
+				if(spr != null && images != null && images.length > 0)
+				{
+					spr.frames = Paths.getMultiAtlas(images);
+				}
+			});
 
 		//shitass stuff for epic coders like me B)  *image of obama giving himself a medal*
 		Lua_helper.add_callback(lua, "getObjectOrder", function(obj:String, ?group:String = null) {
+			if (LuaCompatRouter.isStrict() && !LuaCompatRouter.supportsGroupArg()) group = null;
 			var leObj:FlxBasic = LuaUtils.getObjectDirectly(obj);
 			if(leObj != null)
 			{
@@ -518,6 +520,7 @@ class FunkinLua {
 			return -1;
 		});
 		Lua_helper.add_callback(lua, "setObjectOrder", function(obj:String, position:Int, ?group:String = null) {
+			if (LuaCompatRouter.isStrict() && !LuaCompatRouter.supportsGroupArg()) group = null;
 			var leObj:FlxBasic = LuaUtils.getObjectDirectly(obj);
 			if(leObj != null)
 			{
@@ -619,19 +622,21 @@ class FunkinLua {
 			ease = LuaCompatRouter.resolveEase(ease);
 			return oldTweenFunction(tag, vars, {alpha: value}, duration, ease, 'doTweenAlpha');
 		});
-		Lua_helper.add_callback(lua, "doTweenZoom", function(tag:String, camera:String, value:Dynamic, duration:Float, ?ease:String = null) {
-			ease = LuaCompatRouter.resolveEase(ease);
-			switch(camera.toLowerCase()) {
-				case 'camgame' | 'game': camera = 'camGame';
-				case 'camhud' | 'hud': camera = 'camHUD';
-				case 'camother' | 'other': camera = 'camOther';
-				case 'camarchived' | 'archived': camera = 'camArchived';
-				default:
-					var cam:FlxCamera = MusicBeatState.getVariables().get(camera);
-					if (cam == null || !Std.isOfType(cam, FlxCamera)) camera = 'camGame';
-			}
-			return oldTweenFunction(tag, camera, {zoom: value}, duration, ease, 'doTweenZoom');
-		});
+		// 1.0.4 的第2参是 camera 名；旧版是对象名，由 LegacyScriptFunctions 按目标版本注册。
+		if (!LuaCompatRouter.isStrict() || LuaCompatRouter.is104())
+			Lua_helper.add_callback(lua, "doTweenZoom", function(tag:String, camera:String, value:Dynamic, duration:Float, ?ease:String = null) {
+				ease = LuaCompatRouter.resolveEase(ease);
+				switch(camera.toLowerCase()) {
+					case 'camgame' | 'game': camera = 'camGame';
+					case 'camhud' | 'hud': camera = 'camHUD';
+					case 'camother' | 'other': camera = 'camOther';
+					case 'camarchived' | 'archived': camera = 'camArchived';
+					default:
+						var cam:FlxCamera = MusicBeatState.getVariables().get(camera);
+						if (cam == null || !Std.isOfType(cam, FlxCamera)) camera = 'camGame';
+				}
+				return oldTweenFunction(tag, camera, {zoom: value}, duration, ease, 'doTweenZoom');
+			});
 		Lua_helper.add_callback(lua, "doTweenColor", function(tag:String, vars:String, targetColor:String, duration:Float, ?ease:String = null) {
 			ease = LuaCompatRouter.resolveEase(ease);
 			var penisExam:Dynamic = LuaUtils.tweenPrepare(tag, vars);
@@ -757,7 +762,7 @@ class FunkinLua {
 		});
 		// 旧版 PE (0.6.3/0.7.3) 兼容：1.0.4 官方移除了 getScore/getHits/getMisses 只读函数，
 		// 仅在 luaCompatVersion 为旧版模式时注册，读取走 songScore/songHits/songMisses 字段
-		if(LuaCompatRouter.isLegacy()) {
+		if(LuaCompatRouter.apiAllowed('getScore')) {
 			Lua_helper.add_callback(lua, "getScore", function() {
 				return game.songScore;
 			});
@@ -805,7 +810,8 @@ class FunkinLua {
 		});
 		Lua_helper.add_callback(lua, "precacheImage", function(name:String, ?allowGPU:Bool = null) {
 			if (allowGPU == null) allowGPU = LuaCompatRouter.supportsAllowGPU();
-			Paths.image(name, allowGPU);
+			// Paths.image(key, ?parentFolder, ?allowGPU)：第2参是 parentFolder，不能把 bool 传进去
+			Paths.image(name, null, allowGPU);
 		});
 		Lua_helper.add_callback(lua, "precacheSound", function(name:String) {
 			Paths.sound(name);
@@ -914,17 +920,21 @@ class FunkinLua {
 			}
 		});
 
-		Lua_helper.add_callback(lua, "setCameraScroll", function(x:Float, y:Float) FlxG.camera.scroll.set(x - FlxG.width/2, y - FlxG.height/2));
-		Lua_helper.add_callback(lua, "setCameraFollowPoint", function(x:Float, y:Float) game.camFollow.setPosition(x, y));
-		Lua_helper.add_callback(lua, "addCameraScroll", function(?x:Float = 0, ?y:Float = 0) FlxG.camera.scroll.add(x, y));
-		Lua_helper.add_callback(lua, "addCameraFollowPoint", function(?x:Float = 0, ?y:Float = 0) {
-			game.camFollow.x += x;
-			game.camFollow.y += y;
-		});
-		Lua_helper.add_callback(lua, "getCameraScrollX", () -> FlxG.camera.scroll.x + FlxG.width/2);
-		Lua_helper.add_callback(lua, "getCameraScrollY", () -> FlxG.camera.scroll.y + FlxG.height/2);
-		Lua_helper.add_callback(lua, "getCameraFollowX", () -> game.camFollow.x);
-		Lua_helper.add_callback(lua, "getCameraFollowY", () -> game.camFollow.y);
+		// 1.0.4 新增的 camera scroll/follow 系列
+		if (LuaCompatRouter.apiAllowed('setCameraScroll'))
+		{
+			Lua_helper.add_callback(lua, "setCameraScroll", function(x:Float, y:Float) FlxG.camera.scroll.set(x - FlxG.width/2, y - FlxG.height/2));
+			Lua_helper.add_callback(lua, "setCameraFollowPoint", function(x:Float, y:Float) game.camFollow.setPosition(x, y));
+			Lua_helper.add_callback(lua, "addCameraScroll", function(?x:Float = 0, ?y:Float = 0) FlxG.camera.scroll.add(x, y));
+			Lua_helper.add_callback(lua, "addCameraFollowPoint", function(?x:Float = 0, ?y:Float = 0) {
+				game.camFollow.x += x;
+				game.camFollow.y += y;
+			});
+			Lua_helper.add_callback(lua, "getCameraScrollX", () -> FlxG.camera.scroll.x + FlxG.width/2);
+			Lua_helper.add_callback(lua, "getCameraScrollY", () -> FlxG.camera.scroll.y + FlxG.height/2);
+			Lua_helper.add_callback(lua, "getCameraFollowX", () -> game.camFollow.x);
+			Lua_helper.add_callback(lua, "getCameraFollowY", () -> game.camFollow.y);
+		}
 
 		Lua_helper.add_callback(lua, "cameraShake", function(camera:String, intensity:Float, duration:Float) {
 			LuaUtils.cameraFromString(camera).shake(intensity, duration);
@@ -948,7 +958,8 @@ class FunkinLua {
 			game.ratingFC = value;
 			game.setOnScripts('ratingFC', game.ratingFC);
 		});
-		Lua_helper.add_callback(lua, "updateScoreText", function() game.updateScoreText());
+		if (LuaCompatRouter.apiAllowed('updateScoreText'))
+			Lua_helper.add_callback(lua, "updateScoreText", function() game.updateScoreText());
 		Lua_helper.add_callback(lua, "getMouseX", function(?camera:String = null) {
 			if (camera == null) camera = LuaCompatRouter.defaultMouseCamera();
 			if (camera == null) camera = 'game';
@@ -1198,6 +1209,7 @@ class FunkinLua {
 		});
 
 		Lua_helper.add_callback(lua, "removeLuaSprite", function(tag:String, destroy:Bool = true, ?group:String = null) {
+			if (LuaCompatRouter.isStrict() && !LuaCompatRouter.supportsGroupArg()) group = null;
 			var obj:FlxSprite = LuaUtils.getObjectDirectly(tag);
 			if(obj == null || obj.destroy == null)
 				return;
@@ -1696,9 +1708,9 @@ class FunkinLua {
 			return closed;
 		});
 
-		#if DISCORD_ALLOWED DiscordClient.addLuaCallbacks(lua); #end
-		#if ACHIEVEMENTS_ALLOWED Achievements.addLuaCallbacks(lua); #end
-		#if TRANSLATIONS_ALLOWED LanguageBasic.addLuaCallbacks(lua); #end
+		#if DISCORD_ALLOWED if (LuaCompatRouter.apiAllowed('changeDiscordPresence')) DiscordClient.addLuaCallbacks(lua); #end
+		#if ACHIEVEMENTS_ALLOWED if (!LuaCompatRouter.isStrict() || !LuaCompatRouter.is063()) Achievements.addLuaCallbacks(lua); #end
+		#if TRANSLATIONS_ALLOWED if (LuaCompatRouter.apiAllowed('getTranslationPhrase')) LanguageBasic.addLuaCallbacks(lua); #end
 		HScript.implement(this);
 		#if flxanimate FlxAnimateFunctions.implement(this); #end
 		SpineFunctions.implement(this);
