@@ -2036,7 +2036,9 @@ isReplaying = false;
 			return;
 		}
 
-		members.remove(target);
+		// 同样必须走 state.remove()（而非 members.remove()）清掉 FlxContainer.container，
+		// 否则随后 insert() 会触发 onMemberAdd → container.remove() 把刚插入的位置置 null。
+		remove(target, true);
 		members.insert(clampObjectOrder(position, members.length), target);
 	}
 
@@ -2418,12 +2420,18 @@ isReplaying = false;
 	 */
 	inline private function removeComboSpr(spr:FlxSprite):Void
 	{
-		// FlxGroup.remove 内部已做 indexOf 并安全处理"不存在"的情况，
-		// 不必再额外查一次（SPAM 下同屏 sprite 多，省掉这半次 O(n) 扫描）。
-		if (comboGroup != null)
+		// FlxSpriteGroup.remove() 即使 sprite 不在组内也会改坐标/清 cameras（见 flixel 5.9.0），
+		// 所以必须保留 indexOf 守卫；0.7.3/1.0.4 也只在 comboGroup 的实际成员上调用 remove。
+		if (comboGroup != null && comboGroup.members.indexOf(spr) != -1)
 			comboGroup.remove(spr, true);
 		if (ClientPrefs.data.legacyHUD)
-			members.remove(spr);
+		{
+			// 必须走 state.remove() 而不是 members.remove()：
+			// PlayState → FlxState → FlxContainer，insert() 会给对象打上 container=state；
+			// Array.remove 只做 splice，不清 container，对象池复用后再次 insert() 时
+			// FlxContainer.onMemberAdd 会调 state.remove() 把刚插入的位置置 null → 精灵再也不绘制。
+			remove(spr, true);
+		}
 	}
 
 	inline private function createCountdownSprite(image:String, antialias:Bool):FlxSprite
