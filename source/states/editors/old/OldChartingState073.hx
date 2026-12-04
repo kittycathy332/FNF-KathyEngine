@@ -1,5 +1,6 @@
 package states.editors.old;
 
+import backend.HitSoundBackend;
 import flash.geom.Rectangle;
 import haxe.Json;
 import mobile.backend.StorageUtil;
@@ -73,6 +74,7 @@ class OldChartingState073 extends OldEditorState
 	];
 	public var ignoreWarnings = false;
 	var curNoteTypes:Array<String> = [];
+	var hitSoundBackend:HitSoundBackend = null;
 	var undos = [];
 	var redos = [];
 	var eventStuff:Array<Dynamic> =
@@ -259,6 +261,7 @@ class OldChartingState073 extends OldEditorState
 	public var mouseQuant:Bool = false;
 	override function create()
 	{
+		hitSoundBackend = new HitSoundBackend();
 		if (PlayState.SONG != null)
 		{
 			_song = PlayState.SONG;
@@ -2582,7 +2585,10 @@ class OldChartingState073 extends OldEditorState
 							if(_song.player1 == 'gf') //Easter egg
 								soundToPlay = 'GF_' + Std.string(data + 1);
 
-							FlxG.sound.play(Paths.sound(soundToPlay)).pan = note.noteData < (_song.mania + 1)? -0.3 : 0.3; //would be coolio
+							if (hitSoundBackend != null)
+								hitSoundBackend.play(Paths.sound(soundToPlay), 1, null, note.noteData < (_song.mania + 1) ? -0.3 : 0.3);
+							else
+								FlxG.sound.play(Paths.sound(soundToPlay)).pan = note.noteData < (_song.mania + 1)? -0.3 : 0.3; //would be coolio
 							playedSound[data] = true;
 						}
 
@@ -2630,6 +2636,11 @@ class OldChartingState073 extends OldEditorState
 
 	override function destroy()
 	{
+		if (hitSoundBackend != null)
+		{
+			hitSoundBackend.destroy();
+			hitSoundBackend = null;
+		}
 		Note.globalRgbShaders = [];
 		backend.NoteTypesConfig.clearNoteTypesData();
 		super.destroy();

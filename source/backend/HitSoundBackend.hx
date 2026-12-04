@@ -64,12 +64,12 @@ class HitSoundBackend
 		}
 	}
 
-	public function play(sound:Sound, volume:Float = 1.0, ?pitch:Float):Void
+	public function play(sound:Sound, volume:Float = 1.0, ?pitch:Float, ?pan:Float):Void
 	{
 		#if HITSOUND_DEBUG
 		var t0:Float = haxe.Timer.stamp();
 		#end
-		playInternal(sound, volume, pitch);
+		playInternal(sound, volume, pitch, pan);
 		#if HITSOUND_DEBUG
 		var ms:Float = (haxe.Timer.stamp() - t0) * 1000;
 		debugTotalMs += ms;
@@ -79,20 +79,20 @@ class HitSoundBackend
 		#end
 	}
 
-	function playInternal(sound:Sound, volume:Float = 1.0, ?pitch:Float):Void
+	function playInternal(sound:Sound, volume:Float = 1.0, ?pitch:Float, ?pan:Float):Void
 	{
 		if (sound == null) return;
 
 		if (sources.length == 0)
 		{
-			fallback(sound, volume, pitch, 'no AL sources');
+			fallback(sound, volume, pitch, pan, 'no AL sources');
 			return;
 		}
 
 		var buffer:ALBuffer = getBuffer(sound);
 		if (buffer == null)
 		{
-			fallback(sound, volume, pitch, 'no PCM/buffer');
+			fallback(sound, volume, pitch, pan, 'no PCM/buffer');
 			return;
 		}
 
@@ -116,7 +116,7 @@ class HitSoundBackend
 		catch (e:Dynamic)
 		{
 			// OpenAL 状态查询失败（context 丢失等）：立刻回退原版路径
-			fallback(sound, volume, pitch, 'AL state query failed: $e');
+			fallback(sound, volume, pitch, pan, 'AL state query failed: $e');
 			return;
 		}
 
@@ -131,6 +131,8 @@ class HitSoundBackend
 			else if (gain > 1) gain = 1;
 			AL.sourcef(src, AL.GAIN, gain);
 			AL.sourcef(src, AL.PITCH, pitch != null ? pitch : 1.0);
+			// OpenAL 声像：x=-1 左、+1 右；每次播放都重设，避免复用 source 时残留上一次的 pan
+			AL.source3f(src, AL.POSITION, pan != null ? pan : 0, 0, -1);
 
 			AL.sourcePlay(src);
 			#if HITSOUND_DEBUG
@@ -141,7 +143,7 @@ class HitSoundBackend
 		}
 		catch (e:Dynamic)
 		{
-			fallback(sound, volume, pitch, 'AL play failed: $e');
+			fallback(sound, volume, pitch, pan, 'AL play failed: $e');
 		}
 	}
 
@@ -202,12 +204,13 @@ class HitSoundBackend
 		}
 	}
 
-	function fallback(sound:Sound, volume:Float, ?pitch:Float, ?reason:String):Void
+	function fallback(sound:Sound, volume:Float, ?pitch:Float, ?pan:Float, ?reason:String):Void
 	{
 		#if HITSOUND_DEBUG
 		trace('[HitSoundBackend] FlxG fallback (${reason != null ? reason : "non-OpenAL platform"})');
 		#end
 		var snd = FlxG.sound.play(sound, volume);
+		if (snd != null && pan != null) snd.pan = pan;
 		#if FLX_PITCH
 		if (snd != null && pitch != null) snd.pitch = pitch;
 		#end
@@ -245,11 +248,12 @@ class HitSoundBackend
 		#if HITSOUND_DEBUG trace('[HitSoundBackend] compiled without lime_openal -> FlxG only'); #end
 	}
 
-	public function play(sound:Sound, volume:Float = 1.0, ?pitch:Float):Void
+	public function play(sound:Sound, volume:Float = 1.0, ?pitch:Float, ?pan:Float):Void
 	{
 		if (sound == null) return;
 		#if HITSOUND_DEBUG trace('[HitSoundBackend] FlxG.sound.play (non-OpenAL build)'); #end
 		var snd = FlxG.sound.play(sound, volume);
+		if (snd != null && pan != null) snd.pan = pan;
 		#if FLX_PITCH
 		if (snd != null && pitch != null) snd.pitch = pitch;
 		#end

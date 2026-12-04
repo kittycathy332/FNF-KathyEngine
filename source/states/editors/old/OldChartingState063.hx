@@ -1,5 +1,6 @@
 package states.editors.old;
 
+import backend.HitSoundBackend;
 // #if desktop
 // import backend.Discord.DiscordClient;
 // #end
@@ -282,8 +283,10 @@ class OldChartingState063 extends OldEditorState
 	var text:String = "";
 	public static var vortex:Bool = false;
 	public var mouseQuant:Bool = false;
+	var hitSoundBackend:HitSoundBackend = null;
 	override function create()
 	{
+		hitSoundBackend = new HitSoundBackend();
 		// Extra Keys: this editor now handles 1K-18K charts directly, no fallback needed.
 		if (PlayState.SONG != null)
 		{
@@ -2354,7 +2357,10 @@ class OldChartingState063 extends OldEditorState
 								soundToPlay = 'GF_' + Std.string(data + 1);
 							}
 
-							FlxG.sound.play(Paths.sound(soundToPlay)).pan = note.noteData < laneCount()? -0.3 : 0.3;
+							if (hitSoundBackend != null)
+								hitSoundBackend.play(Paths.sound(soundToPlay), 1, null, note.noteData < laneCount() ? -0.3 : 0.3);
+							else
+								FlxG.sound.play(Paths.sound(soundToPlay)).pan = note.noteData < laneCount()? -0.3 : 0.3;
 							playedSound[data] = true;
 						}
 
@@ -2422,6 +2428,11 @@ class OldChartingState063 extends OldEditorState
 	 */
 	override function destroy()
 	{
+		if (hitSoundBackend != null)
+		{
+			hitSoundBackend.destroy();
+			hitSoundBackend = null;
+		}
 		Note.globalRgbShaders = [];
 		backend.NoteTypesConfig.clearNoteTypesData();
 		Note.uiManiaOverride = -1;

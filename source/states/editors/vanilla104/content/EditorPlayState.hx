@@ -2,6 +2,7 @@ package states.editors.vanilla104.content;
 
 import backend.Song;
 import backend.Rating;
+import backend.HitSoundBackend;
 
 import objects.Note;
 import objects.NoteSplash;
@@ -25,7 +26,8 @@ class EditorPlayState extends MusicBeatSubstate
 	var inst:FlxSound = new FlxSound();
 	var vocals:FlxSound;
 	var opponentVocals:FlxSound;
-	
+	var hitSoundBackend:HitSoundBackend = null;
+
 	var notes:FlxTypedGroup<Note>;
 	var unspawnNotes:Array<Note> = [];
 	var ratingsData:Array<Rating> = Rating.loadDefault();
@@ -92,6 +94,7 @@ class EditorPlayState extends MusicBeatSubstate
 		cachePopUpScore();
 		guitarHeroSustains = ClientPrefs.data.guitarHeroSustains;
 		if(ClientPrefs.data.hitsoundVolume > 0) Paths.sound('hitsound');
+		hitSoundBackend = new HitSoundBackend();
 
 		/* setting up Editor PlayState stuff */
 		var bg:FlxSprite = new FlxSprite().loadGraphic(Paths.image('menuDesat'));
@@ -275,6 +278,11 @@ class EditorPlayState extends MusicBeatSubstate
 
 	override function destroy()
 	{
+		if (hitSoundBackend != null)
+		{
+			hitSoundBackend.destroy();
+			hitSoundBackend = null;
+		}
 		FlxG.stage.removeEventListener(KeyboardEvent.KEY_DOWN, onKeyPress);
 		FlxG.stage.removeEventListener(KeyboardEvent.KEY_UP, onKeyRelease);
 		FlxG.mouse.visible = true;
@@ -838,7 +846,12 @@ class EditorPlayState extends MusicBeatSubstate
 
 		note.wasGoodHit = true;
 		if (note.hitsoundVolume > 0 && !note.hitsoundDisabled)
-			FlxG.sound.play(Paths.sound(note.hitsound), note.hitsoundVolume);
+		{
+			if (hitSoundBackend != null)
+				hitSoundBackend.play(Paths.sound(note.hitsound), note.hitsoundVolume);
+			else
+				FlxG.sound.play(Paths.sound(note.hitsound), note.hitsoundVolume);
+		}
 
 		if(note.hitCausesMiss) {
 			noteMiss(note);

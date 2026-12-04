@@ -1,5 +1,6 @@
 package states.editors.vanilla104;
 
+import backend.HitSoundBackend;
 import states.editors.vanilla104.content.ui.*;
 
 import flixel.FlxSubState;
@@ -217,9 +218,11 @@ class ChartingState extends MusicBeatState implements VUIEventHandler.VUIEvent
 	var vortexEnabled:Bool = false;
 	var waveformEnabled:Bool = false;
 	var waveformTarget:WaveformTarget = INST;
+	var hitSoundBackend:HitSoundBackend = null;
 
 	override function create()
 	{
+		hitSoundBackend = new HitSoundBackend();
 		// The vanilla 1.0.4 editor is a 4-key-only tool (grid/notes/hit line are hardcoded to 4 lanes).
 		// ChartingRouter normally catches this first, but fall back to the enhanced 1.0 editor just in case.
 		if(!states.editors.ChartingRouter.currentChartIsFourKey())
@@ -1747,12 +1750,18 @@ class ChartingState extends MusicBeatState implements VUIEventHandler.VUIEvent
 					{
 						if(hitSoundPlayer && note.mustPress)
 						{
-							FlxG.sound.play(Paths.sound('hitsound'), hitsoundPlayerStepper.value);
+							if (hitSoundBackend != null)
+								hitSoundBackend.play(Paths.sound('hitsound'), hitsoundPlayerStepper.value);
+							else
+								FlxG.sound.play(Paths.sound('hitsound'), hitsoundPlayerStepper.value);
 							hitSoundPlayer = false;
 						}
 						else if(hitSoundOpp && !note.mustPress)
 						{
-							FlxG.sound.play(Paths.sound('hitsound'), hitsoundOpponentStepper.value);
+							if (hitSoundBackend != null)
+								hitSoundBackend.play(Paths.sound('hitsound'), hitsoundOpponentStepper.value);
+							else
+								FlxG.sound.play(Paths.sound('hitsound'), hitsoundOpponentStepper.value);
 							hitSoundOpp = false;
 						}
 					}
@@ -5247,6 +5256,11 @@ class ChartingState extends MusicBeatState implements VUIEventHandler.VUIEvent
 
 	override function destroy()
 	{
+		if (hitSoundBackend != null)
+		{
+			hitSoundBackend.destroy();
+			hitSoundBackend = null;
+		}
 		Note.globalRgbShaders = [];
 		backend.NoteTypesConfig.clearNoteTypesData();
 
