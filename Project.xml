@@ -190,6 +190,10 @@
 	<!-- Show debug traces for hxCodec -->
 	<haxedef name="HXC_DEBUG_TRACE" if="debug" />
 
+	<!-- 命中音后端调试日志：debug 构建自动开启；release 想临时排查可加 -D hitsound_debug -->
+	<haxedef name="HITSOUND_DEBUG" if="debug" />
+	<haxedef name="HITSOUND_DEBUG" if="hitsound_debug" />
+
 	<!-- 编译期打印 haxelib 版本解析日志（仅 debug 构建）。
 	     release/final 下想临时排查可手动加 -DHAXELIB_INFO_VERBOSE。
 	     注意：关掉的只是编译终端的 INFO 日志，FPS 计数器里的 Libs 列表不受影响。 -->

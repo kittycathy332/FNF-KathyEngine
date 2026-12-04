@@ -1,6 +1,7 @@
 package states.editors.content;
 
 import backend.Song;
+import backend.HitSoundBackend;
 import backend.Rating;
 import backend.Language.ScoreLanguage;
 
@@ -27,7 +28,8 @@ class EditorPlayState extends MusicBeatSubstate
 	var inst:FlxSound = new FlxSound();
 	var vocals:FlxSound;
 	var opponentVocals:FlxSound;
-	
+	var hitSoundBackend:HitSoundBackend = null;
+
 	var notes:FlxTypedGroup<Note>;
 	var unspawnNotes:Array<Note> = [];
 	var ratingsData:Array<Rating> = Rating.loadDefault();
@@ -100,6 +102,7 @@ class EditorPlayState extends MusicBeatSubstate
 		if(ClientPrefs.data.hitsoundVolume > 0) Paths.sound('hitsound');
 		if (ClientPrefs.data.hitsound != 'none' && ClientPrefs.data.hitsound != null && ClientPrefs.data.hitsound.length > 0)
 			Paths.sound('hitsounds/' + ClientPrefs.data.hitsound);
+		hitSoundBackend = new HitSoundBackend();
 
 		/* setting up Editor PlayState stuff */
 		var bg:FlxSprite = new FlxSprite().loadGraphic(Paths.image('menuDesat'));
@@ -302,6 +305,11 @@ class EditorPlayState extends MusicBeatSubstate
 		FlxG.stage.removeEventListener(KeyboardEvent.KEY_UP, onKeyRelease);
 		FlxG.mouse.visible = true;
 		NoteSplash.configs.clear();
+		if (hitSoundBackend != null)
+		{
+			hitSoundBackend.destroy();
+			hitSoundBackend = null;
+		}
 		FlxG.sound.list.remove(inst);
 		flixel.util.FlxDestroyUtil.destroy(inst);
 		super.destroy();
@@ -973,6 +981,9 @@ class EditorPlayState extends MusicBeatSubstate
 				&& note.hitsound == 'hitsound')
 				useSound = 'hitsounds/' + ClientPrefs.data.hitsound;
 			var hitSnd:Sound = Paths.sound(useSound);
+			if (hitSoundBackend != null)
+			hitSoundBackend.play(hitSnd, note.hitsoundVolume);
+		else
 			FlxG.sound.play(hitSnd, note.hitsoundVolume);
 		}
 

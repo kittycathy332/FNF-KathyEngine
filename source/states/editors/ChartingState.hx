@@ -1,6 +1,7 @@
 package states.editors;
 
 import flixel.FlxSubState;
+import backend.HitSoundBackend;
 import flixel.util.FlxSave;
 import flixel.util.FlxSort;
 import flixel.util.FlxSpriteUtil;
@@ -477,6 +478,7 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 	
 	var vocals:FlxSound = new FlxSound();
 	var opponentVocals:FlxSound = new FlxSound();
+	var hitSoundBackend:HitSoundBackend = null;
 	
 	// 轨道颜色标识控制
 	var trackColorsCheckBox:PsychUICheckBox; // 主题设置中的复选框
@@ -579,6 +581,7 @@ if(_shouldReset) Conductor.songPosition = 0;
 	FlxG.mouse.visible = true;
 	FlxG.sound.list.add(vocals);
 	FlxG.sound.list.add(opponentVocals);
+	hitSoundBackend = new HitSoundBackend();
 
 		vocals.autoDestroy = false;
 		vocals.looped = true;
@@ -10390,7 +10393,10 @@ function adaptNotesToNewTimes(oldTimes:Array<Float>)
 	inline function playEditorHitSound(sound:Sound, volume:Float):Void
 	{
 		if (sound == null || volume <= 0) return;
-		FlxG.sound.play(sound, volume);
+		if (hitSoundBackend != null)
+			hitSoundBackend.play(sound, volume);
+		else
+			FlxG.sound.play(sound, volume);
 	}
 
 	override function destroy()
@@ -10428,6 +10434,11 @@ function adaptNotesToNewTimes(oldTimes:Array<Float>)
 
 
 		// 两条人声由本状态 new + add 到 FlxG.sound.list，必须对称清理。
+		if (hitSoundBackend != null)
+		{
+			hitSoundBackend.destroy();
+			hitSoundBackend = null;
+		}
 		vocals.stop();
 		opponentVocals.stop();
 		FlxG.sound.list.remove(vocals);

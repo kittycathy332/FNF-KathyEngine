@@ -6,6 +6,7 @@ import backend.Highscore;
 import backend.StageData;
 import backend.WeekData;
 import backend.Song;
+import backend.HitSoundBackend;
 import backend.Language.ScoreLanguage;
 import backend.Rating;
 import backend.ExtraKeysHandler;
@@ -363,6 +364,8 @@ class PlayState extends MusicBeatState
 	// 故用此自增序号作为 Lua/HScript 回调 index 参数的稳定标识（仅标识用，不代表 notes 数组位置，
 	// 不随 notes.remove() 漂移，避免原 notes.members.indexOf() 的 O(n) 扫描）。
 	private var noteSpawnSeq:Int = 0;
+	// 命中音直连 OpenAL 后端（非 OpenAL 平台自动回退 FlxG.sound.play）
+	var hitSoundBackend:HitSoundBackend = null;
 	private var useOptimizedLoading:Bool = false; // 本次歌曲实际采用的加载方式
 
 	// 分帧延迟初始化：将非关键操作分散到后续帧，避免 create() 中主线程长时间阻塞
@@ -1766,6 +1769,8 @@ isReplaying = false;
 			Paths.sound('hitsounds/' + ClientPrefs.data.hitsound);
 		if(ClientPrefs.data.ghostTappingMode != 'always') for (i in 1...4) Paths.sound('missnote$i');
 		Paths.image('alphabet');
+
+		hitSoundBackend = new HitSoundBackend();
 
 		if (PauseSubState.songName != null)
 			Paths.music(PauseSubState.songName);
@@ -8170,10 +8175,23 @@ tempScore += '${lblScore}: ${songScore}';
 			[Math.abs(daNote.noteData), Conductor.songPosition, daNote.noteType, daNote.isSustainNote]);
 	}
 
+	inline function playHitSound(sound:Sound, volume:Float, ?pitch:Float):Void
+	{
+		if (hitSoundBackend != null)
+		{
+			hitSoundBackend.play(sound, volume, pitch);
+			return;
+		}
+		var snd:FlxSound = FlxG.sound.play(sound, volume);
+		#if FLX_PITCH
+		if (snd != null && pitch != null) snd.pitch = pitch;
+		#end
+	}
+
 	function noteMissPress(direction:Int = 1):Void //You pressed a key when there was no notes to press for this key
 	{
 		noteMissCommon(direction);
-		FlxG.sound.play(Paths.soundRandom('missnote', 1, 3), FlxG.random.float(0.1, 0.2));
+		playHitSound(Paths.soundRandom('missnote', 1, 3), FlxG.random.float(0.1, 0.2));
 		stagesFunc(function(stage:BaseStage) stage.noteMissPress(direction));
 		callOnScripts('noteMissPress', [direction]);
 	}
@@ -8221,7 +8239,7 @@ tempScore += '${lblScore}: ${songScore}';
 		if (playOpponent && opponentVocals != null && opponentVocals.length > 0) opponentVocals.volume = 0;
 		else if (vocals != null && vocals.exists) vocals.volume = 0;
 
-		FlxG.sound.play(Paths.soundRandom('missnote', 1, 3), FlxG.random.float(0.1, 0.2));
+		playHitSound(Paths.soundRandom('missnote', 1, 3), FlxG.random.float(0.1, 0.2));
 		callOnScripts('ghostNoteMiss', [direction]);
 	}
 
@@ -8607,12 +8625,11 @@ tempScore += '${lblScore}: ${songScore}';
 				var noteDiff:Float = note.strumTime - Conductor.songPosition + (cpuControlled ? 0 : ClientPrefs.data.ratingOffset);
 				var norm:Float = Math.max(-1.0, Math.min(1.0, noteDiff / Conductor.safeZoneOffset));
 				var pitch:Float = 1.0 + norm * ClientPrefs.data.hitsoundPitchRange;
-				var snd:FlxSound = FlxG.sound.play(Paths.sound(useSound), note.hitsoundVolume);
-				if (snd != null) snd.pitch = pitch;
+				playHitSound(Paths.sound(useSound), note.hitsoundVolume, pitch);
 			}
 			else
 			#end
-				FlxG.sound.play(Paths.sound(useSound), note.hitsoundVolume);
+				playHitSound(Paths.sound(useSound), note.hitsoundVolume);
 		}
 
 		if(!note.hitCausesMiss) //Common notes
@@ -9146,6 +9163,12 @@ tempScore += '${lblScore}: ${songScore}';
 			FlxG.resizeGame(FlxG.stage.stageWidth, FlxG.stage.stageHeight);
 			_psAdaptiveActive = false;
 			_psAdaptiveScaleMode = null;
+		}
+
+		if (hitSoundBackend != null)
+		{
+			hitSoundBackend.destroy();
+			hitSoundBackend = null;
 		}
 
 		super.destroy();
