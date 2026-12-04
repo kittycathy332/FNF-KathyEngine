@@ -67,7 +67,8 @@ import haxe.io.BytesInput;
 	public var splashAlpha:Float = 0.6;
 	public var splashLimitEnabled:Bool = true; // 是否启用飞溅数量限制
 	public var splashLimit:Int = 16; // 飞溅最大同时存在数量（默认16）
-	public var splashLimitMode:String = 'skip'; // 飞溅超限处理模式：'skip' = 达到上限则忽略本次（现状）；'replace' = 达到上限则销毁最早生成的那个飞溅再生成新飞溅
+	public var splashLimitMode:String = 'replace'; // 飞溅超限处理模式：'skip' = 达到上限则忽略本次；'replace' = 达到上限则销毁最早生成的那个飞溅再生成新飞溅
+	public var splashLimitModeMigrated:Bool = false; // 一次性迁移标记：旧存档的 skip 升级为 replace
 	public var holdCoverLimitEnabled:Bool = true; // 是否启用 Hold Cover 数量限制
 	public var holdCoverLimit:Int = 10; // Hold Cover 最大同时显示数量（默认10）
 	public var lowQuality:Bool = false;
@@ -836,7 +837,14 @@ class ClientPrefs {
 		for (key in Reflect.fields(data))
 			if (key != 'gameplaySettings' && Reflect.hasField(FlxG.save.data, key))
 				Reflect.setField(data, key, Reflect.field(FlxG.save.data, key));
-		
+
+		// 旧存档一次性迁移：飞溅超限从「丢弃新飞溅」改为「替换最旧飞溅」
+		if (!data.splashLimitModeMigrated)
+		{
+			data.splashLimitMode = 'replace';
+			data.splashLimitModeMigrated = true;
+		}
+
 		// 旧存档兼容：ghostTapping Bool → ghostTappingMode String
 		if (Reflect.hasField(FlxG.save.data, 'ghostTapping'))
 		{

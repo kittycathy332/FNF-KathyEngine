@@ -212,7 +212,7 @@ class GraphicsPerformanceSettingsSubState extends BaseOptionsMenu
 				'skip'    => Language.get('splash_limit_mode_skip'),
 				'replace' => Language.get('splash_limit_mode_replace')
 			];
-			option.defaultValue = 'skip';
+			option.defaultValue = 'replace';
 			addOption(option);
 
 
