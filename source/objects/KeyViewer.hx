@@ -90,13 +90,16 @@ class KeyViewer extends FlxGroup
 	static final BTN_SIZE:Int = 46;   // 实际按键视觉尺寸
 	static final BTN_GAP:Int = 5;
 	static final KEY_AREA_PAD:Int = 8; // 按键在按键区内上下内边距（up 模式即顶边留白，与键距 BTN_GAP 解耦）
-	static final TEXT_AREA_W:Int = 100; // 按键右侧统计文本区宽度（有图标时仅作图标最大边长上限，不再占固定宽度）
+	static final TEXT_AREA_W:Int = 100; // 按键右侧统计文本区基础宽度（实际按文本宽度自适应）
+	static final STATS_FONT_SIZE:Int = 14;
+	static final STATS_MAX_W:Int = 360; // 统计区自适应上限（不缩写数字，留足 7 位以上 Total 的空间）
+	static final BG_ALPHA:Float = 0.65; // 背景面板不透明度：比 0.45 稍实，仍保留透视
+	static final TRAIL_HOLD_ALPHA:Float = 0.8; // 按住时白色轨迹条不透明度
 
 	// ---- 描边（圆角描边，复刻 white-orange 主题）----
 	static final BORDER_THICK:Int = 3;            // 按键描边厚度（像素）
 	static final BORDER_COLOR:FlxColor = 0xFFFFFFFF; // 描边默认色（白）
 	static final PRESS_COLOR:FlxColor = 0xFFFFB400;  // 按下高亮色（白橙主题：橙黄 255,180,0）
-	static final CAP_COLOR:FlxColor = 0xFF1E1E1E;    // 按键本体深色（JKPS button 30,30,30）
 	static final GLOW_ALPHA_MAX:Float = 0.65;        // 按下发光层最大不透明度
 	static final KEY_RADIUS:Float = 10;              // 按键圆角半径
 	static final BG_BORDER_THICK:Int = 1;            // 背景描边厚度（1px）
@@ -128,7 +131,6 @@ class KeyViewer extends FlxGroup
 	var keyBorders:Array<FlxSprite> = []; // 按键圆角描边外框（按下时颜色立刻变橙黄）
 	var keyGlows:Array<FlxSprite> = [];  // 按键按下发光层（圆角橙黄，平滑淡入淡出）
 	var keyLabels:Array<FlxText> = [];
-	var keyPressGlow:Array<Float> = []; // 发光层按下强度 0..1（平滑动画）
 
 	// 按键轨迹可视化粒子：particles[i] = 第 i 个键的粒子池
 	// 按住时该条从按键顶端持续向上"拉长"（stretch 增长），松开后整条上飘（drift 增长）
@@ -140,6 +142,20 @@ class KeyViewer extends FlxGroup
 	var particleDown:Array<Array<Bool>> = []; // 每个粒子的轨迹方向：true=向下，false=向上
 
 	var statsText:FlxText; // 右侧 KPS / Total / Max（单行多行文本，收紧行距）
+
+	// 布局缓存：统计区宽度变化时只重绘背景，不重建整块 KeyViewer
+	var bgW:Int = 0;
+	var bgH:Int = 0;
+	var bgX:Float = 0;
+	var bgY:Float = 0;
+	var leftW:Int = 0;
+	var totalWidth:Int = 0;
+	var keyStartX:Float = 0;
+	var keyCenterX:Float = 0;
+	var downTrail:Bool = false;
+	var statsW:Int = TEXT_AREA_W;
+	var lastStatsStr:String = '';
+	static var measureText:FlxText = null;
 
 	var iconSprite:FlxSprite; // 左侧自定义图标（可为 null）
 	var nameText:FlxText;     // 底部自定义名字（可为 null）
@@ -178,7 +194,7 @@ class KeyViewer extends FlxGroup
 		// 后续 add() 会追加到新数组。为安全起见同时清空按键相关缓存数组。
 		for (m in members) { if (m != null) m.destroy(); }
 		members = [];
-		keyCaps = []; keyBorders = []; keyGlows = []; keyLabels = []; keyPressGlow = [];
+		keyCaps = []; keyBorders = []; keyGlows = []; keyLabels = [];
 		particles = []; particleStretch = []; particleDrift = [];
 		particleHolding = []; particleAnchorY = []; particleDown = [];
 		if (bgSprite != null) { bgSprite = null; }
@@ -193,7 +209,7 @@ class KeyViewer extends FlxGroup
 
 		var nKeys:Int = keysArray.length;
 		// 布局使用固定槽位 SLOT_W，使背景面板尺寸不随按键视觉大小变化
-		var totalWidth:Int = nKeys * SLOT_W + (nKeys - 1) * BTN_GAP;
+		totalWidth = nKeys * SLOT_W + (nKeys - 1) * BTN_GAP;
 
 		// ---- 资料条（左侧图标 + 底部名字）----
 		var profileOn:Bool = ClientPrefs.data.keyViewerProfile;
@@ -267,11 +283,15 @@ class KeyViewer extends FlxGroup
 		// 按键区高度：按键在区内垂直居中所需的上下内边距（KEY_AREA_PAD），与键距 BTN_GAP 解耦
 		var keyAreaH:Int = BTN_SIZE + KEY_AREA_PAD * 2;
 
-		// 左侧区域宽度：与右侧统计区等宽（TEXT_AREA_W），达成左右对称；无图标时收起为 0
-		var leftW:Int = hasIcon ? TEXT_AREA_W : 0;
+		// 左侧区域宽度：与右侧统计区基础宽度等宽，达成左右对称；无图标时收起为 0
+		leftW = hasIcon ? TEXT_AREA_W : 0;
+
+		// 统计区宽度按当前文本自适应；Total 位数增长时会在 update() 里继续扩容
+		lastStatsStr = getStatsString(0, totalKeys, maxKps);
+		statsW = measureStatsWidth(lastStatsStr);
 
 		// 背景宽度：左侧区域 + 两侧留白 + 按键区 + 右侧统计区（不依赖名字条高度，先算出来用于创建名字文本）
-		var bgW:Int = leftW + BTN_GAP * 2 + totalWidth + TEXT_AREA_W;
+		bgW = leftW + BTN_GAP * 2 + totalWidth + statsW;
 
 		// 底部名字文本（资料条开启时始终显示，可多行；先创建以定位）
 		var nameBandH:Float = 0;
@@ -287,10 +307,9 @@ class KeyViewer extends FlxGroup
 
 		// 轨迹方向（按下时确定，整局不变）：下落模式需把名字移到按键上方，
 		// 并在按键下方预留可见轨迹区，否则向下生成的白块会直接冲出屏幕底部。
-		var downTrail:Bool = trailGoesDown();
+		downTrail = trailGoesDown();
 
 		// 面板总高度：名字带 + 按键区（下落模式的向下轨迹绘制在面板外的屏幕空隙中，不计入面板高度）
-		var bgH:Int;
 		if (downTrail)
 		{
 			bgH = Math.ceil(NAME_TOP_PAD + nameBandH + NAME_BOTTOM_PAD + keyAreaH);
@@ -314,10 +333,10 @@ class KeyViewer extends FlxGroup
 			iconW = Std.int(Math.max(1, Math.round(iconSrcW * sc)));
 			iconH = Std.int(Math.max(1, Math.round(iconSrcH * sc)));
 		}
-		var bgX:Float = (FlxG.width - bgW) / 2; // 整个面板居中于屏幕
+		bgX = (FlxG.width - bgW) / 2; // 整个面板居中于屏幕
 		// 下落模式：面板整体上移 DOWN_TRAIL_AREA，给按键下方的向下轨迹留出屏幕空隙
 		var bottomGap:Float = downTrail ? DOWN_TRAIL_AREA : 0;
-		var bgY:Float = FlxG.height - bgH - 6 - bottomGap;
+		bgY = FlxG.height - bgH - 6 - bottomGap;
 
 		// 用户自定义位置偏移（在设置内通过拖动校准，持久化保存）；应用于整块面板
 		bgX += ClientPrefs.data.keyViewerPosX;
@@ -332,7 +351,7 @@ class KeyViewer extends FlxGroup
 		var bg = makeRoundRect(bgW, bgH, BG_COLOR, BG_BORDER_THICK, BORDER_COLOR, BG_RADIUS);
 		bg.setPosition(bgX, bgY);
 		bgSprite = bg;
-		bg.alpha = 0.85;
+		bg.alpha = BG_ALPHA;
 		bg.scrollFactor.set(0, 0);
 		add(bg);
 
@@ -370,18 +389,20 @@ class KeyViewer extends FlxGroup
 		}
 
 		// 按键区域起点（左侧区域 + 内边距）
-		var keyStartX:Float = bgX + leftW + BTN_GAP;
+		keyStartX = bgX + leftW + BTN_GAP;
 
 		for (i in 0...nKeys)
 		{
 			var slotX:Float = keyStartX + i * (SLOT_W + BTN_GAP);
 			var bx:Float = slotX + (SLOT_W - BTN_SIZE) / 2;
 
-			// 按键本体：圆角深色填充（替代 Button.png 贴图）
-			var cap = makeRoundRect(BTN_SIZE, BTN_SIZE, CAP_COLOR, 0, 0, KEY_RADIUS);
-			cap.setPosition(bx, yPos);
+			// 按键本体：完全透明，只保留几何锚点供轨迹定位；
+			// 视觉由白色圆角描边 + 键名 + 按下时的橙黄发光组成，不再有任何黑色/深色块。
+			var cap = new FlxSprite(bx, yPos);
+			cap.makeGraphic(BTN_SIZE, BTN_SIZE, FlxColor.TRANSPARENT);
+			cap.alpha = 0;
 			cap.scrollFactor.set(0, 0);
-			add(cap);
+			add(cap); // 仍加入 group，位置校准 moveBy 才能带动轨迹锚点
 			keyCaps.push(cap);
 
 			// 按键按下发光层：圆角橙黄填充，alpha 平滑变化（替代 Animation.png）
@@ -452,16 +473,13 @@ class KeyViewer extends FlxGroup
 			label.scrollFactor.set(0, 0);
 			add(label);
 			keyLabels.push(label);
-
-			keyPressGlow.push(0.0);
 		}
 
-		// 右侧 KPS / Total / Max：用单个多行文本，行距收紧（STAT_LINE_GAP），并在按键区内垂直居中
+		// 右侧 KPS / Total / Max：宽度按文本实测自适应，面板只在位数增长时扩容
 		var textX:Float = keyStartX + totalWidth + BTN_GAP;
-		var textW:Float = TEXT_AREA_W - BTN_GAP;
-		statsText = new FlxText(textX, 0, textW, 'KPS: 0\nTotal: 0\nMax: 0', 14);
-		statsText.setFormat(Paths.font(FONT_NAME), 14, TEXT_COLOR, LEFT);
-		statsText.fieldWidth = 0; // 禁用 fieldWidth 限制，防止 Total 达到6位及以上时文本换行
+		statsText = new FlxText(textX, 0, statsW - BTN_GAP, lastStatsStr, STATS_FONT_SIZE);
+		statsText.setFormat(Paths.font(FONT_NAME), STATS_FONT_SIZE, TEXT_COLOR, LEFT);
+		statsText.fieldWidth = 0; // 禁用换行，宽度由 statsW 保证
 		statsText.scrollFactor.set(0, 0);
 		statsText.y = Math.round(yPos + (BTN_SIZE - statsText.height) / 2);
 		add(statsText);
@@ -470,7 +488,7 @@ class KeyViewer extends FlxGroup
 		if (nameText != null)
 		{
 			// 以「按键区」中心为基准水平居中（而非整个面板，避免右侧统计区把名字挤偏）
-			var keyCenterX:Float = keyStartX + totalWidth / 2;
+			keyCenterX = keyStartX + totalWidth / 2;
 			nameText.x = Math.round(keyCenterX - bgW / 2);
 			if (downTrail)
 			{
@@ -498,6 +516,53 @@ class KeyViewer extends FlxGroup
 		}
 
 		startTime = FlxG.game.ticks;
+	}
+
+	static function formatStat(n:Int):String
+	{
+		// 保持完整数字，不缩写；面板宽度由 statsW 自适应承担
+		return Std.string(n);
+	}
+
+	function getStatsString(kps:Int, total:Int, max:Int):String
+	{
+		return 'KPS: ${formatStat(kps)}\nTotal: ${formatStat(total)}\nMax: ${formatStat(max)}';
+	}
+
+	function measureStatsWidth(str:String):Int
+	{
+		if (measureText == null)
+		{
+			measureText = new FlxText();
+			measureText.setFormat(Paths.font(FONT_NAME), STATS_FONT_SIZE, TEXT_COLOR, LEFT);
+		}
+		measureText.text = str;
+		var w:Int = Math.ceil(measureText.width) + BTN_GAP * 2;
+		if (w < TEXT_AREA_W) w = TEXT_AREA_W;
+		if (w > STATS_MAX_W) w = STATS_MAX_W;
+		return w;
+	}
+
+	/** 统计文本变宽时只重绘背景并扩展右侧区域，不重建按键/粒子，避免打断轨迹动画。 */
+	function ensureStatsWidth():Void
+	{
+		var need:Int = measureStatsWidth(lastStatsStr);
+		if (need <= statsW) return;
+
+		statsW = need;
+		bgW = leftW + BTN_GAP * 2 + totalWidth + statsW;
+		// makeRoundRect 返回 FlxSprite，loadGraphic 只接受其内部的 FlxGraphic
+		var newBg:FlxSprite = makeRoundRect(bgW, bgH, BG_COLOR, BG_BORDER_THICK, BORDER_COLOR, BG_RADIUS);
+		bgSprite.loadGraphic(newBg.graphic);
+		newBg.graphic = null; // graphic 已交给 bgSprite，临时 sprite 不要带走它
+		bgSprite.setPosition(bgX, bgY); // 向左对齐，扩展只发生在右侧
+		bgSprite.alpha = BG_ALPHA;
+		bgSprite.scrollFactor.set(0, 0);
+		if (nameText != null)
+		{
+			nameText.fieldWidth = bgW;
+			nameText.x = Math.round(keyCenterX - bgW / 2);
+		}
 	}
 
 	override public function update(elapsed:Float):Void
@@ -528,18 +593,11 @@ class KeyViewer extends FlxGroup
 			var action:String = keysArray[i];
 			var glow = keyGlows[i];
 
-			// 发光层按下强度（0→1 淡入，1→0 淡出），用于平滑动画
-			var target:Float = controls.pressed(action) ? 1.0 : 0.0;
-			keyPressGlow[i] = FlxMath.lerp(target, keyPressGlow[i], Math.exp(-elapsed * 18));
-
-			// 按键描边：按下立刻切换为橙黄，松开立刻恢复白色（与发光动画不同）
-			keyBorders[i].color = controls.pressed(action) ? PRESS_COLOR : BORDER_COLOR;
-
-			// 发光层：圆角橙黄填充，平滑淡入淡出 + 轻微缩放
-			glow.alpha = keyPressGlow[i] * GLOW_ALPHA_MAX;
-			glow.scale.set(
-				FlxMath.lerp(0.85, 1.0, keyPressGlow[i]),
-				FlxMath.lerp(0.85, 1.0, keyPressGlow[i]));
+			// 按下状态立即生效：描边换橙黄、发光层直接显隐，不做渐变
+			var pressedNow:Bool = controls.pressed(action);
+			keyBorders[i].color = pressedNow ? PRESS_COLOR : BORDER_COLOR;
+			glow.alpha = pressedNow ? GLOW_ALPHA_MAX : 0;
+			glow.scale.set(pressedNow ? 1.0 : 0.85, pressedNow ? 1.0 : 0.85);
 
 			if (controls.justPressed(action))
 			{
@@ -594,7 +652,7 @@ class KeyViewer extends FlxGroup
 		{
 			// 按住中：钉住锚点，顶部/底边随 stretch 变化，不叠加漂移
 			spr.y = d ? anchorY[p] : anchorY[p] - h;
-			spr.alpha = 1;
+			spr.alpha = TRAIL_HOLD_ALPHA;
 		}
 		// 飘走阶段：spr.y 已在上面累加，这里不再重设
 
@@ -650,7 +708,15 @@ class KeyViewer extends FlxGroup
 			maxKps = currentKps;
 
 		if (statsText != null)
-			statsText.text = 'KPS: ' + currentKps + '\nTotal: ' + totalKeys + '\nMax: ' + maxKps;
+		{
+			var str:String = getStatsString(currentKps, totalKeys, maxKps);
+			if (str != lastStatsStr)
+			{
+				lastStatsStr = str;
+				ensureStatsWidth();
+				statsText.text = str;
+			}
+		}
 
 		// 节流落盘：Total 变化后至少每 1 秒写一次，避免每次按键都刷盘
 		if (saveDirty && now - lastSaveAt > 1000)
@@ -741,7 +807,7 @@ class KeyViewer extends FlxGroup
 			spr.updateHitbox();
 			// 初始单块：上升时块底贴按键顶端（向上生成），下落时块顶贴按键底端（向下生成）
 			spr.y = down ? anchorY[p] : anchorY[p] - PARTICLE_H;
-				spr.alpha = 1;
+				spr.alpha = TRAIL_HOLD_ALPHA;
 				spr.clipRect = null;
 				spr.visible = true;
 				spr.active = true;
@@ -928,11 +994,18 @@ class KeyViewer extends FlxGroup
 		var bd = new BitmapData(w, h, true, 0x00000000);
 		var shape = new Shape();
 		var g = shape.graphics;
-		if (thickness > 0)
-			g.lineStyle(thickness, stroke, 1);
-		g.beginFill(fill, 1);
+
+		// FlxColor 是 0xAARRGGBB，而 OpenFL 的 beginFill/lineStyle 收 0xRRGGBB + 独立 alpha。
+		// 直接把 FlxColor.TRANSPARENT(0x00000000) 塞给 beginFill(fill, 1) 会得到不透明黑色填充，
+		// 这正是按键描边框内部一直是黑块的原因。这里显式拆 ARGB，并在 alpha=0 时完全跳过填充。
+		var fillAlpha:Float = (fill >>> 24) / 255;
+		var strokeAlpha:Float = (stroke >>> 24) / 255;
+		if (thickness > 0 && strokeAlpha > 0)
+			g.lineStyle(thickness, stroke & 0xFFFFFF, strokeAlpha);
+		var hasFill:Bool = fillAlpha > 0;
+		if (hasFill) g.beginFill(fill & 0xFFFFFF, fillAlpha);
 		g.drawRoundRect(thickness / 2, thickness / 2, w - thickness, h - thickness, radius, radius);
-		g.endFill();
+		if (hasFill) g.endFill();
 		bd.draw(shape);
 
 		var spr = new FlxSprite();
