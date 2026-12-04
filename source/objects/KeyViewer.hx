@@ -155,7 +155,6 @@ class KeyViewer extends FlxGroup
 	var downTrail:Bool = false;
 	var statsW:Int = TEXT_AREA_W;
 	var lastStatsStr:String = '';
-	static var measureText:FlxText = null;
 
 	var iconSprite:FlxSprite; // 左侧自定义图标（可为 null）
 	var nameText:FlxText;     // 底部自定义名字（可为 null）
@@ -531,13 +530,12 @@ class KeyViewer extends FlxGroup
 
 	function measureStatsWidth(str:String):Int
 	{
-		if (measureText == null)
-		{
-			measureText = new FlxText();
-			measureText.setFormat(Paths.font(FONT_NAME), STATS_FONT_SIZE, TEXT_COLOR, LEFT);
-		}
-		measureText.text = str;
-		var w:Int = Math.ceil(measureText.width) + BTN_GAP * 2;
+		// 必须用临时对象：静态 FlxText 会在状态切换后被 Flixel 清掉 graphic/frame，
+		// 二次进入 PlayState 时读 width 会空引用崩溃。这里每次新建并立即销毁。
+		var t:FlxText = new FlxText(0, 0, 0, str, STATS_FONT_SIZE);
+		t.setFormat(Paths.font(FONT_NAME), STATS_FONT_SIZE, TEXT_COLOR, LEFT);
+		var w:Int = Math.ceil(t.width) + BTN_GAP * 2;
+		t.destroy();
 		if (w < TEXT_AREA_W) w = TEXT_AREA_W;
 		if (w > STATS_MAX_W) w = STATS_MAX_W;
 		return w;
