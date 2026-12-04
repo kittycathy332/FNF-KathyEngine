@@ -171,10 +171,6 @@ import haxe.io.BytesInput;
 	public var hitsoundPitchOffset:Bool = false;
 	// 变调强度：命中窗口边缘处相对基础音高的偏移比例（如 0.25 = ±25% 音高）
 	public var hitsoundPitchRange:Float = 0.25;
-	// 打击音对象池：复用 FlxSound 实例播放 hitsound/missnote，降低高密度谱的分配与 GC 卡顿
-	public var hitSoundPoolEnabled:Bool = true;
-	// 对象池大小：高密度谱连打时同时响起的打击音数量上限
-	public var hitSoundPoolSize:Int = 50;
 	public var pauseMusic:String = 'Tea Time';
 	// 主菜单音乐：'Default' 使用标准 freakyMenu；其它值对应 assets/music/freakyMenu-<选项名>.<SOUND_EXT>（文件需自备）
 	public var daMenuMusic:String = 'Default';
@@ -976,12 +972,6 @@ class ClientPrefs {
 			data.hitsoundPitchOffset = false;
 		if (!Reflect.hasField(FlxG.save.data, 'hitsoundPitchRange') || data.hitsoundPitchRange <= 0)
 			data.hitsoundPitchRange = 0.25;
-
-		// 为 1.5.x 新增的打击音对象池新字段填充默认值（兼容老存档升级）
-		if (!Reflect.hasField(FlxG.save.data, 'hitSoundPoolEnabled'))
-			data.hitSoundPoolEnabled = true;
-		if (!Reflect.hasField(FlxG.save.data, 'hitSoundPoolSize') || data.hitSoundPoolSize < 1)
-			data.hitSoundPoolSize = 50;
 
 		// 为帧自适应同步新增字段填充默认值（兼容老存档升级）
 		if (!Reflect.hasField(FlxG.save.data, 'useFrameAdaptiveSync'))

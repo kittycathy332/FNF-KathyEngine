@@ -34,6 +34,7 @@ class BaseOptionsMenu extends MusicBeatSubstate
 
 	// STRING 候选值面板（屏幕右侧列出可切换的选项）
 	private var candidateBG:FlxSprite;
+	private var candidateBGTween:FlxTween = null; // 飞入/飞出补间句柄，切换时必须显式取消
 	private var candidateLines:FlxTypedGroup<FlxText>;
 	private var candidatePanelVisible:Bool = false;
 	private var candidateForSelected:Int = -1;
@@ -672,6 +673,16 @@ class BaseOptionsMenu extends MusicBeatSubstate
 		}
 	}
 
+	private function cancelCandidateBGTween():Void
+	{
+		if (candidateBGTween != null)
+		{
+			candidateBGTween.cancel();
+			candidateBGTween = null;
+		}
+		FlxTween.cancelTweensOf(candidateBG);
+	}
+
 	// 若当前选中项是有候选值的 STRING 选项，在右侧列出所有可选项并高亮当前值；否则隐藏面板
 	// flashDefault=true 时，理论默认项会闪红一下（用于重置反馈）
 	private function refreshCandidatePanel(flashDefault:Bool = false):Void
@@ -694,6 +705,9 @@ class BaseOptionsMenu extends MusicBeatSubstate
 
 		var wasVisible:Bool = candidatePanelVisible;
 		candidatePanelVisible = true;
+		// 关键：先清掉上一次飞入/飞出补间，否则它会在下面 setPosition 后继续写 x，
+		// 快速切换相邻 STRING 选项时就会把面板停在半路。
+		cancelCandidateBGTween();
 
 		// 取消可能仍在进行的重置闪红补间（作用于 this），避免与后续重新着色冲突
 		FlxTween.cancelTweensOf(this);
@@ -747,14 +761,16 @@ class BaseOptionsMenu extends MusicBeatSubstate
 			line.color = (val == current) ? OptionsConfig.SUBMENU_STRING_COLOR : FlxColor.WHITE;
 		}
 
+		var finalX:Float = targetX + candidatePadX;
 		if (!wasVisible)
 		{
-			var finalX:Float = targetX + candidatePadX;
 			// 背景从屏幕右侧飞入 + 淡入
-			FlxTween.cancelTweensOf(candidateBG);
 			candidateBG.setPosition(FlxG.width, targetY);
 			candidateBG.alpha = 0;
-			FlxTween.tween(candidateBG, {x: targetX, alpha: 0.55}, 0.3, {ease: FlxEase.quartOut});
+			candidateBGTween = FlxTween.tween(candidateBG, {x: targetX, alpha: 0.55}, 0.3, {
+				ease: FlxEase.quartOut,
+				onComplete: function(_:FlxTween) { candidateBGTween = null; }
+			});
 
 			// 候选文本从右侧滑入 + 淡入（逐行 stagger）
 			for (i in 0...needed)
@@ -776,6 +792,7 @@ class BaseOptionsMenu extends MusicBeatSubstate
 			{
 				var line:FlxText = candidateLines.members[i];
 				FlxTween.cancelTweensOf(line);
+				line.x = finalX; // 取消中途 stagger 后必须归位，否则文字卡在右侧偏移处
 				line.alpha = 1;
 			}
 		}
@@ -783,7 +800,13 @@ class BaseOptionsMenu extends MusicBeatSubstate
 		{
 			candidateBG.setPosition(targetX, targetY);
 			candidateBG.alpha = 0.55;
-			for (i in 0...needed) candidateLines.members[i].alpha = 1;
+			for (i in 0...needed)
+			{
+				var line:FlxText = candidateLines.members[i];
+				FlxTween.cancelTweensOf(line); // 防止首次飞入的 stagger 补间继续改位置
+				line.x = finalX;
+				line.alpha = 1;
+			}
 		}
 
 		// 重置反馈：理论默认项先变红，再平滑过渡回正常高亮色（红→蓝/白）
@@ -818,8 +841,11 @@ class BaseOptionsMenu extends MusicBeatSubstate
 		// 取消可能仍在进行中的重置闪红补间，避免在隐藏时继续改色
 		FlxTween.cancelTweensOf(this);
 		// 背景飞出右侧 + 淡出
-		FlxTween.cancelTweensOf(candidateBG);
-		FlxTween.tween(candidateBG, {x: FlxG.width, alpha: 0}, 0.25, {ease: FlxEase.quartIn});
+		cancelCandidateBGTween();
+		candidateBGTween = FlxTween.tween(candidateBG, {x: FlxG.width, alpha: 0}, 0.25, {
+			ease: FlxEase.quartIn,
+			onComplete: function(_:FlxTween) { candidateBGTween = null; }
+		});
 		// 候选文本滑出右侧 + 淡出
 		for (line in candidateLines.members)
 		{

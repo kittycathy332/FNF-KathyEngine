@@ -6,7 +6,6 @@ import backend.Highscore;
 import backend.StageData;
 import backend.WeekData;
 import backend.Song;
-import backend.HitSoundPool;
 import backend.Language.ScoreLanguage;
 import backend.Rating;
 import backend.ExtraKeysHandler;
@@ -364,8 +363,6 @@ class PlayState extends MusicBeatState
 	// 故用此自增序号作为 Lua/HScript 回调 index 参数的稳定标识（仅标识用，不代表 notes 数组位置，
 	// 不随 notes.remove() 漂移，避免原 notes.members.indexOf() 的 O(n) 扫描）。
 	private var noteSpawnSeq:Int = 0;
-	// 打击音 FlxSound 对象池：复用实例播放 hitsound/missnote，避免高密度谱每击分配与 GC 卡顿
-	var hitSoundPool:HitSoundPool;
 	private var useOptimizedLoading:Bool = false; // 本次歌曲实际采用的加载方式
 
 	// 分帧延迟初始化：将非关键操作分散到后续帧，避免 create() 中主线程长时间阻塞
@@ -1769,10 +1766,6 @@ isReplaying = false;
 			Paths.sound('hitsounds/' + ClientPrefs.data.hitsound);
 		if(ClientPrefs.data.ghostTappingMode != 'always') for (i in 1...4) Paths.sound('missnote$i');
 		Paths.image('alphabet');
-
-		// 打击音对象池：预建 N 个 FlxSound 实例复用，避免高密度谱每击 new + GC 卡顿（可在设置中开关/调整大小）
-		if (ClientPrefs.data.hitSoundPoolEnabled)
-			hitSoundPool = new HitSoundPool(ClientPrefs.data.hitSoundPoolSize);
 
 		if (PauseSubState.songName != null)
 			Paths.music(PauseSubState.songName);
@@ -8180,7 +8173,7 @@ tempScore += '${lblScore}: ${songScore}';
 	function noteMissPress(direction:Int = 1):Void //You pressed a key when there was no notes to press for this key
 	{
 		noteMissCommon(direction);
-		playShortHitSound(Paths.soundRandom('missnote', 1, 3), FlxG.random.float(0.1, 0.2));
+		FlxG.sound.play(Paths.soundRandom('missnote', 1, 3), FlxG.random.float(0.1, 0.2));
 		stagesFunc(function(stage:BaseStage) stage.noteMissPress(direction));
 		callOnScripts('noteMissPress', [direction]);
 	}
@@ -8228,7 +8221,7 @@ tempScore += '${lblScore}: ${songScore}';
 		if (playOpponent && opponentVocals != null && opponentVocals.length > 0) opponentVocals.volume = 0;
 		else if (vocals != null && vocals.exists) vocals.volume = 0;
 
-		playShortHitSound(Paths.soundRandom('missnote', 1, 3), FlxG.random.float(0.1, 0.2));
+		FlxG.sound.play(Paths.soundRandom('missnote', 1, 3), FlxG.random.float(0.1, 0.2));
 		callOnScripts('ghostNoteMiss', [direction]);
 	}
 
@@ -8570,20 +8563,6 @@ tempScore += '${lblScore}: ${songScore}';
 		if (!note.isSustainNote) invalidateNote(note);
 	}
 
-	// 通过打击音对象池播放短音效；未启用池时退回 FlxG.sound.play 原逻辑（保持原行为）
-	inline function playShortHitSound(sound:Sound, volume:Float, ?pitch:Float):Void
-	{
-		if (hitSoundPool != null)
-		{
-			hitSoundPool.play(sound, volume, pitch);
-			return;
-		}
-		var snd:FlxSound = FlxG.sound.play(sound, volume);
-		#if FLX_PITCH
-		if (snd != null && pitch != null) snd.pitch = pitch;
-		#end
-	}
-
 	public function goodNoteHit(note:Note):Void
 	{
 		if(note.wasGoodHit) return;
@@ -8628,11 +8607,12 @@ tempScore += '${lblScore}: ${songScore}';
 				var noteDiff:Float = note.strumTime - Conductor.songPosition + (cpuControlled ? 0 : ClientPrefs.data.ratingOffset);
 				var norm:Float = Math.max(-1.0, Math.min(1.0, noteDiff / Conductor.safeZoneOffset));
 				var pitch:Float = 1.0 + norm * ClientPrefs.data.hitsoundPitchRange;
-				playShortHitSound(Paths.sound(useSound), note.hitsoundVolume, pitch);
+				var snd:FlxSound = FlxG.sound.play(Paths.sound(useSound), note.hitsoundVolume);
+				if (snd != null) snd.pitch = pitch;
 			}
 			else
 			#end
-				playShortHitSound(Paths.sound(useSound), note.hitsoundVolume);
+				FlxG.sound.play(Paths.sound(useSound), note.hitsoundVolume);
 		}
 
 		if(!note.hitCausesMiss) //Common notes
@@ -9168,13 +9148,6 @@ tempScore += '${lblScore}: ${songScore}';
 			_psAdaptiveScaleMode = null;
 		}
 
-		// 释放打击音对象池（stop + destroy 并从 FlxG.sound.list 移除）
-		if (hitSoundPool != null)
-		{
-			hitSoundPool.destroy();
-			hitSoundPool = null;
-		}
-		
 		super.destroy();
 	}
 

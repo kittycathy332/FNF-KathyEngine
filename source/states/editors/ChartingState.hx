@@ -30,7 +30,6 @@ import haxe.Json;
 import haxe.Exception;
 import haxe.io.Bytes;
 
-import backend.HitSoundPool;
 
 import states.editors.content.MetaNote;
 import states.editors.content.VSlice;
@@ -479,12 +478,6 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 	var vocals:FlxSound = new FlxSound();
 	var opponentVocals:FlxSound = new FlxSound();
 	
-	// 击打声音效池 - 与 PlayState 共用 backend.HitSoundPool。
-	// 旧实现是自建的 16 个 FlxSound 数组，每次命中 loadEmbedded() 会先 destroy 当前
-	// SoundChannel 再 play() 新建，native audio source 反复分配且退出时不清理，
-	// 表现为命中/播放时系统内存单调上涨。统一走 HitSoundPool 后由其在 destroy() 中对称释放。
-	var hitSoundPool:HitSoundPool;
-
 	// 轨道颜色标识控制
 	var trackColorsCheckBox:PsychUICheckBox; // 主题设置中的复选框
 
@@ -586,10 +579,6 @@ if(_shouldReset) Conductor.songPosition = 0;
 	FlxG.mouse.visible = true;
 	FlxG.sound.list.add(vocals);
 	FlxG.sound.list.add(opponentVocals);
-	
-	// 初始化击打声音效池（与 PlayState 同一实现；destroy() 中对称清理）
-	if (ClientPrefs.data.hitSoundPoolEnabled)
-		hitSoundPool = new HitSoundPool(ClientPrefs.data.hitSoundPoolSize);
 
 		vocals.autoDestroy = false;
 		vocals.looped = true;
@@ -3189,8 +3178,6 @@ if(_shouldReset) Conductor.songPosition = 0;
 			{
 				if(canPlayHitSound)
 				{
-					// 统一走 HitSoundPool：复用固定数量 FlxSound，避免每次命中重建 SoundChannel。
-					// 池被用户在设置里关闭时，回退到 FlxG.sound.play() 保证功能不丢。
 					if(note.mustPress && hitsoundPlayerStepper.value > 0)
 					{
 						playEditorHitSound(Paths.sound('hitsounds/quaver'), hitsoundPlayerStepper.value);
@@ -10400,14 +10387,10 @@ function adaptNotesToNewTimes(oldTimes:Array<Float>)
 		// if(haxeMenuBar != null) haxeMenuBar.visible = true;
 	}
 
-	// 打击音播放统一入口：池开启时复用 FlxSound，关闭时回退 FlxG.sound.play()。
 	inline function playEditorHitSound(sound:Sound, volume:Float):Void
 	{
 		if (sound == null || volume <= 0) return;
-		if (hitSoundPool != null)
-			hitSoundPool.play(sound, volume);
-		else
-			FlxG.sound.play(sound, volume);
+		FlxG.sound.play(sound, volume);
 	}
 
 	override function destroy()
@@ -10444,14 +10427,7 @@ function adaptNotesToNewTimes(oldTimes:Array<Float>)
 
 
 
-		// 音频池与两条人声均由本状态 new + add 到 FlxG.sound.list，必须对称清理。
-		// 否则每次进出编谱器都会在全局 list 里残留实例，既钉住 native source 不释放，
-		// 又让 Paths.soundInUse() 的全表遍历越来越慢（滚动卡顿的放大因素）。
-		if (hitSoundPool != null)
-		{
-			hitSoundPool.destroy();
-			hitSoundPool = null;
-		}
+		// 两条人声由本状态 new + add 到 FlxG.sound.list，必须对称清理。
 		vocals.stop();
 		opponentVocals.stop();
 		FlxG.sound.list.remove(vocals);

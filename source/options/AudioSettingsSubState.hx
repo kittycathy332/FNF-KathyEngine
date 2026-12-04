@@ -113,20 +113,6 @@ class AudioSettingsSubState extends BaseOptionsMenu
 		option.changeValue = 0.05;
 		option.decimals = 2;
 		addOption(option);
-		option = new Option(Language.get('hitsound_pool_enabled'),
-			Language.get('hitsound_pool_enabled_desc'),
-			'hitSoundPoolEnabled',
-			BOOL);
-		addOption(option);
-		option = new Option(Language.get('hitsound_pool_size'),
-			Language.get('hitsound_pool_size_desc'),
-			'hitSoundPoolSize',
-			INT);
-		option.scrollSpeed = 20;
-		option.minValue = 10;
-		option.maxValue = 500;
-		option.changeValue = 5;
-		addOption(option);
 		option = new Option(Language.get('background_volume'),
 			Language.get("bgvol_desc"),
 			'backgroundVolume',
