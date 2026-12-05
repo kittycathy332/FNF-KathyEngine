@@ -401,6 +401,12 @@ class Main extends Sprite
 		FlxG.signals.postGameStart.addOnce(() ->
 		{
 			ClientPrefs.loadPrefs();
+			#if android
+			// CPU 调度必须在设置加载后应用；切后台再回来时系统可能重置优先级/mask，故重新应用。
+			android.CpuScheduler.apply();
+			FlxG.signals.focusGained.add(function() android.CpuScheduler.apply());
+			FlxG.signals.focusLost.add(function() android.CpuScheduler.restore());
+			#end
 			#if desktop
 			PseudoTitleBar.applySettings();
 			#end

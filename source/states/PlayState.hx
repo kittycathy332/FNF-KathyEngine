@@ -154,6 +154,13 @@ class PlayState extends MusicBeatState
 	var _releaseBuffer:Array<Bool> = [];
 	var _heldBuffer:Array<Bool> = [];
 	var _countedBuffer:Array<Bool> = [];
+
+	// 长按扫描专用辅助索引：只登记 isSustainNote 的尾段，玩家侧与对手侧都登记。
+	// 仅用于替代 keysCheck 等路径对 notes 全组的重复遍历；绝不改变 notes/normalNotes/holdNotes
+	// 的成员与顺序，因此 luaNoteIndex() 的 indexOf 语义和 modchart 兼容性完全不变。
+	// 使用时仍以 isPlayerNote(n) 动态过滤，playOpponent 切换后对手侧同样生效。
+	var activeSustainNotes:Array<Note> = [];
+
 	// 回放系统
 	public var replayData:Array<ReplayData> = [];	// 回放数据
 	public var isReplaying:Bool = false;			// 是否正在回放
@@ -3067,6 +3074,7 @@ tempScore += '${lblScore}: ${songScore}';
 		// 重置优化音符加载的跟踪数组
 		unspawnNotesPreloaded = [];
 		spawnedNotes = [];
+		activeSustainNotes = [];
 		notesAddedCount = 0;
 		// 切歌时清空对象池：旧曲的 Note 实例帧已绑定旧皮肤，跨曲复用会导致皮肤错乱。
 		notePool.clear();
@@ -3601,6 +3609,7 @@ tempScore += '${lblScore}: ${songScore}';
 	private function generateSongOptimized(sectionsData:Array<SwagSection>, daBpm:Float, oldNote:Note, ghostNotesCaught:Int):Void {
 		unspawnNotesPreloaded = [];
 		spawnedNotes = [];
+		activeSustainNotes = [];
 		notesAddedCount = 0;
 		trace('["${SONG.song.toUpperCase()}" CHART INFO]: Using Optimized Note Loading');
 		
@@ -4999,8 +5008,8 @@ tempScore += '${lblScore}: ${songScore}';
 			for (i in 0...keysArray.length)
 				_holdBuffer.push(replayHeldKeys[i]);
 
-				if(notes.length > 0) {
-					for (n in notes) {
+				if(activeSustainNotes.length > 0) {
+					for (n in activeSustainNotes) {
 						if (n == null || !n.exists) continue; // 帧末批量模式下跳过本帧已销毁的“死音符”
 						var canHit:Bool = (!strumsBlocked[n.noteData] && n.canBeHit
 							&& isPlayerNote(n) && !n.tooLate && !n.wasGoodHit && !n.blockHit);
@@ -5486,6 +5495,7 @@ tempScore += '${lblScore}: ${songScore}';
 					}
 					note.ensureCurrentSkin(); // 按当前皮肤懒加载一次
 					note.spawned = true;
+					trackSustainNote(note); // 两侧 sustain 都登记，供长按扫描使用
 					
 					// 调用回调（关闭逐音符脚本时跳过）
 					if (!effectiveDisableNoteLua())
@@ -5547,6 +5557,7 @@ tempScore += '${lblScore}: ${songScore}';
 				dunceNote.preloadIndex = noteSpawnSeq++;
 				dunceNote.ensureCurrentSkin(); // 按当前皮肤懒加载一次
 				dunceNote.spawned = true;
+				trackSustainNote(dunceNote); // 两侧 sustain 都登记，供长按扫描使用
 
 
 
@@ -7893,10 +7904,10 @@ tempScore += '${lblScore}: ${songScore}';
 	{
 		if(!guitarHeroSustains || !holdReleaseInstantMiss) return;
 		if(cpuControlled || endingSong || !startedCountdown || !generatedMusic) return;
-		if(key < 0 || notes.length <= 0) return;
+		if(key < 0 || activeSustainNotes.length <= 0) return;
 
 		var target:Note = null;
-		for (n in notes)
+		for (n in activeSustainNotes)
 		{
 			if(n == null || !n.exists || !n.isSustainNote || !isPlayerNote(n)) continue;
 			if(n.noteData != key) continue;
@@ -7917,10 +7928,10 @@ tempScore += '${lblScore}: ${songScore}';
 	{
 		if(!guitarHeroSustains || !holdTailJudge || cpuControlled) return;
 		if(endingSong || !startedCountdown || !generatedMusic) return;
-		if(key < 0 || notes.length <= 0) return;
+		if(key < 0 || activeSustainNotes.length <= 0) return;
 
 		var lastTail:Note = null;
-		for (n in notes)
+		for (n in activeSustainNotes)
 		{
 			if(n == null || !n.exists || !n.isSustainNote || !isPlayerNote(n)) continue;
 			if(n.noteData != key) continue;
@@ -7953,7 +7964,7 @@ tempScore += '${lblScore}: ${songScore}';
 		if(!holdScoreBonus) return;
 		if(cpuControlled && !ClientPrefs.data.botplayScore) return;
 		if(!generatedMusic || !startedCountdown || inCutscene || endingSong) return;
-		if(notes.length <= 0) return;
+		if(activeSustainNotes.length <= 0) return;
 
 		// 每列是否按住（与 keysCheck 保持一致）
 		_heldBuffer.splice(0, _heldBuffer.length);
@@ -7969,7 +7980,7 @@ tempScore += '${lblScore}: ${songScore}';
 		for (i in 0...keysArray.length)
 			_countedBuffer.push(false);
 		var activeCols:Int = 0;
-		for (n in notes)
+		for (n in activeSustainNotes)
 		{
 			if(n == null || !n.exists || !n.isSustainNote || !isPlayerNote(n)) continue;
 			if(n.tooLate || n.missed || n.ignoreNote) continue;
@@ -8102,8 +8113,8 @@ tempScore += '${lblScore}: ${songScore}';
 		if (startedCountdown && !inCutscene && !playerSideChar().stunned && generatedMusic)
 		{
 
-			if (notes.length > 0) {
-				for (n in notes) { // I can't do a filter here, that's kinda awesome
+			if (activeSustainNotes.length > 0) {
+				for (n in activeSustainNotes) { // 只遍历两侧 sustain 尾段，不再扫全部音符
 					if (n == null || !n.exists) continue; // 帧末批量模式下跳过本帧已销毁的“死音符”
 					var canHit:Bool = (!strumsBlocked[n.noteData] && n.canBeHit
 						&& isPlayerNote(n) && !n.tooLate && !n.wasGoodHit && !n.blockHit);
@@ -8122,6 +8133,14 @@ tempScore += '${lblScore}: ${songScore}';
 							goodNoteHit(n);
 					}
 				}
+				// 自愈：脚本绕过 invalidateNote 直接 kill/destroy 时，顺手剔除索引里的死条目
+				var w:Int = 0;
+				for (r in 0...activeSustainNotes.length)
+				{
+					var m:Note = activeSustainNotes[r];
+					if (m != null && m.exists) { activeSustainNotes[w] = m; w++; }
+				}
+				if (w < activeSustainNotes.length) activeSustainNotes.splice(w, activeSustainNotes.length - w);
 			}
 
 			if (!_holdBuffer.contains(true) || endingSong)
@@ -8836,10 +8855,24 @@ tempScore += '${lblScore}: ${songScore}';
 		if(!note.isSustainNote) invalidateNote(note);
 	}
 
+	inline function trackSustainNote(note:Note):Void
+	{
+		if (note == null || !note.isSustainNote) return;
+		if (activeSustainNotes.indexOf(note) == -1) activeSustainNotes.push(note);
+	}
+
+	inline function untrackSustainNote(note:Note):Void
+	{
+		if (note == null) return;
+		var idx:Int = activeSustainNotes.indexOf(note);
+		if (idx >= 0) activeSustainNotes.splice(idx, 1);
+	}
+
 	public function invalidateNote(note:Note):Void {
 		// 幂等防护：已杀(destroy 前 kill 置 exists=false)的音符直接返回，避免同一实例被重复进池/destroy。
 		// （从对象池复用的实例 exists 会重新为 true，属正常存活对象，不受此短路影响。）
 		if (!note.exists) return;
+		untrackSustainNote(note);
 		// 始终调用 kill() 使 exists=false：帧末批量 compact 依此剔除；legacy 即时移除路径下，
 		// 也依靠 exists=false 让主循环末尾不推进索引，避免 splice 左移后跳过下一颗音符。
 		note.kill();

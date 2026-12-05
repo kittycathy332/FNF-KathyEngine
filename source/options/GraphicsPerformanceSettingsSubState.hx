@@ -274,6 +274,22 @@ class GraphicsPerformanceSettingsSubState extends BaseOptionsMenu
 			option.displayFormat = '%v';
 			addOption(option);
 
+			#if android
+			// Android CPU 调度：默认只提优先级，避免无谓发热；大核绑定作为可选项
+			option = new Option(Language.get('cpu_schedule_mode'),
+				Language.get('cpu_schedule_mode_desc'),
+				'cpuScheduleMode',
+				STRING,
+				['OFF', 'PRIORITY', 'BIG_CORES']);
+			option.valueLocalizations = [
+				'OFF' => Language.get('cpu_schedule_mode_off'),
+				'PRIORITY' => Language.get('cpu_schedule_mode_priority'),
+				'BIG_CORES' => Language.get('cpu_schedule_mode_big_cores')
+			];
+			option.onChange = function() android.CpuScheduler.refresh();
+			addOption(option);
+			#end
+
 			// 是否显示进入歌曲时的加载界面
 		option = new Option(Language.get('batch_compact_notes'),
 			Language.get("batch_compact_notes_desc"),

@@ -567,6 +567,9 @@ class LoadingState extends MusicBeatState
 		threadsMax++;
 		threadPool.run(() ->
 		{
+			#if android
+			android.CpuScheduler.applyForLoadingThread();
+			#end
 			try
 			{
 				// LOAD NOTE IMAGE
@@ -635,6 +638,9 @@ class LoadingState extends MusicBeatState
 		threadsMax++;
 		threadPool.run(() ->
 		{
+			#if android
+			android.CpuScheduler.applyForLoadingThread();
+			#end
 			try
 			{
 				var stageName:String = song.stage;
@@ -688,6 +694,9 @@ class LoadingState extends MusicBeatState
 		threadsMax++;
 		threadPool.run(() ->
 		{
+			#if android
+			android.CpuScheduler.applyForLoadingThread();
+			#end
 			try
 			{
 				var player1:String = song.player1;
@@ -720,6 +729,9 @@ class LoadingState extends MusicBeatState
 					threadsMax++;
 					threadPool.run(() ->
 					{
+						#if android
+						android.CpuScheduler.applyForLoadingThread();
+						#end
 						try
 						{
 							preloadCharacter(player2, prefixVocals);
@@ -740,6 +752,9 @@ class LoadingState extends MusicBeatState
 						threadsMax++;
 						threadPool.run(() ->
 						{
+							#if android
+							android.CpuScheduler.applyForLoadingThread();
+							#end
 							try
 							{
 								preloadCharacter(gfVersion);
@@ -764,6 +779,9 @@ class LoadingState extends MusicBeatState
 		threadsMax++;
 		threadPool.run(() ->
 		{
+			#if android
+			android.CpuScheduler.applyForLoadingThread();
+			#end
 			try
 			{
 				var song:SwagSong = PlayState.SONG;
@@ -798,6 +816,9 @@ class LoadingState extends MusicBeatState
 		threadsMax++;
 		threadPool.run(() ->
 		{
+			#if android
+			android.CpuScheduler.applyForLoadingThread();
+			#end
 			try
 			{
 				var songName:String = song.song;
@@ -883,6 +904,9 @@ class LoadingState extends MusicBeatState
 		threadsMax++;
 		threadPool.run(() ->
 		{
+			#if android
+			android.CpuScheduler.applyForLoadingThread();
+			#end
 			try
 			{
 				// 游戏音效（原在 PlayState.create() 中同步加载）
@@ -1048,6 +1072,10 @@ class LoadingState extends MusicBeatState
 		#end
 		threadPool.run(() ->
 		{
+			#if android
+			// 加载线程与主线程优先级分开处理：普通优先级，避免抢主线程；BIG_CORES 下继承大核 mask。
+			android.CpuScheduler.applyForLoadingThread();
+			#end
 			#if debug
 			var threadStart = Sys.time();
 			trace('$traceData took ${threadStart - threadSchedule}s to start preloading');
