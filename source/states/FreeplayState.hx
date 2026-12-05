@@ -2238,7 +2238,8 @@ class FreeplayState extends MusicBeatState
 						fileBase += '-' + PlayState.SONG.specialVocal;
 					var fp:String = Paths.getSongAudioPath(PlayState.SONG.song, fileBase, audioModDir);
 					trackPreviewSound(fp);
-					return Paths.loadSongAudio(PlayState.SONG.song, fileBase, audioModDir);
+					// 试听走流式加载：只读文件头 + 播放时按缓冲补数据，避免整首解码造成进/切歌卡顿
+					return Paths.loadSongAudioStream(PlayState.SONG.song, fileBase, audioModDir);
 				}
 
 				vocals = new FlxSound();
@@ -2304,7 +2305,7 @@ class FreeplayState extends MusicBeatState
 
 				var instFileBase:String = (PlayState.SONG.specialInst != null && PlayState.SONG.specialInst.length > 0) ? 'Inst-${PlayState.SONG.specialInst}' : 'Inst';
 				trackPreviewSound(Paths.getSongAudioPath(PlayState.SONG.song, instFileBase, audioModDir));
-				FlxG.sound.playMusic(Paths.loadSongAudio(PlayState.SONG.song, instFileBase, audioModDir), 0.8);
+				FlxG.sound.playMusic(Paths.loadSongAudioStream(PlayState.SONG.song, instFileBase, audioModDir), 0.8);
 				FlxG.sound.music.pause();
 				instPlaying = curSelected;
 

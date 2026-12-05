@@ -14,6 +14,10 @@ import openfl.system.System;
 import openfl.geom.Rectangle;
 
 import lime.utils.Assets;
+import lime.media.AudioBuffer;
+#if lime_vorbis
+import lime.media.vorbis.VorbisFile;
+#end
 import flash.media.Sound;
 
 import haxe.Json;
@@ -137,6 +141,9 @@ class Paths
 	@:access(flixel.system.frontEnds.BitmapFrontEnd._cache)
 	public static function clearStoredMemory()
 	{
+		// 流式试听句柄不参与 currentTrackedSounds，必须单独释放（正常在离开 Freeplay 时已清空）
+		releaseAllStreamSounds();
+
 		// clear anything not in the tracked assets list
 		for (key in FlxG.bitmap._cache.keys())
 		{
@@ -171,6 +178,9 @@ class Paths
 	@:access(flixel.system.frontEnds.BitmapFrontEnd._cache)
 	public static function clearAllMemory(?protect:Array<flixel.graphics.FlxGraphic>)
 	{
+		// 流式试听也一并释放，避免 Vorbis 文件句柄在"核弹清理"后残留
+		releaseAllStreamSounds();
+
 		// 兼容旧的单个 graphic 传参
 		if (protect == null) protect = [];
 
@@ -647,6 +657,58 @@ inline static public function inst(song:String, ?specialInst:String = null, ?mod
 		return loadSoundAtPath(getSongAudioPath(song, fileBase, modDir));
 	}
 
+	/**
+	 * 流式加载歌曲音频（仅 Freeplay 试听使用）。
+	 *
+	 * OGG 交给 Lime 的 Vorbis 流式链路：只打开文件并读头，播放时按 3 个 AL 缓冲
+	 * （默认约 0.8s）边解码边补数据，内存占用从「整首 PCM（可达几十 MB）」
+	 * 降到「几百 KB 缓冲 + 文件句柄」。非 OGG、未启用 lime_vorbis 或任何一步失败时
+	 * 自动回退到 loadSongAudio 的整文件解码路径，不影响原有行为。
+	 */
+	public static function loadSongAudioStream(song:String, fileBase:String, ?modDir:String = ''):Sound
+	{
+		#if (lime && lime_vorbis && !html5)
+		var path:String = getSongAudioPath(song, fileBase, modDir);
+		if (path != null && path.length > 4 && path.toLowerCase().endsWith('.ogg'))
+		{
+			var cached = _streamSounds.get(path);
+			if (cached != null) return cached.sound;
+
+			try
+			{
+				var vorbis = VorbisFile.fromFile(path);
+				if (vorbis != null)
+				{
+					var buffer:AudioBuffer = AudioBuffer.fromVorbisFile(vorbis);
+					if (buffer != null)
+					{
+						var sound:Sound = Sound.fromAudioBuffer(buffer);
+						// length 由 pcmTotal 推算；为 0 说明文件头/流不可用，不能拿来播
+						if (sound != null && sound.length > 0)
+						{
+							_streamSounds.set(path, {sound: sound, vorbis: vorbis});
+							if (!_streamLogDone)
+							{
+								_streamLogDone = true;
+								trace('[AUDIO] Freeplay preview streaming enabled: $path (length=${sound.length}ms)');
+							}
+							return sound;
+						}
+						if (sound != null) sound.close();
+					}
+					// 走到这里说明流式链路没建成，先释放句柄再回退
+					vorbis.clear();
+				}
+			}
+			catch (e:Dynamic)
+			{
+				trace('[AUDIO] streaming load failed for $path: $e');
+			}
+		}
+		#end
+		return loadSongAudio(song, fileBase, modDir);
+	}
+
 	// 与 loadSongAudio 完全一致的绝对路径解析，供外部按路径释放音频缓存时复用，
 	// 确保"释放"与"缓存"使用同一 key，避免路径不一致导致缓存永远清不掉。
 	// 模组路径先经 resolveModPath 还原磁盘真实文件名（大小写 / 空格 / % / 标点差异），
@@ -709,12 +771,61 @@ inline static public function inst(song:String, ?specialInst:String = null, ?mod
 		if (graph != null) destroyGraphic(graph);
 	}
 
+	// 停止所有正在引用该 Sound 的 FlxSound（music 或 sound.list 里的试听人声）。
+	// 必须先停再 close()：流式解码线程如果还在 read，句柄被释放会直接崩。
+	static function stopSoundsUsing(sound:Sound):Void
+	{
+		if (sound == null || FlxG.sound == null) return;
+
+		var music = FlxG.sound.music;
+		if (music != null)
+		{
+			var musicSound:Sound = @:privateAccess music._sound;
+			if (musicSound == sound) music.stop();
+		}
+
+		var list = FlxG.sound.list;
+		if (list != null)
+		{
+			for (s in list.members)
+			{
+				if (s == null) continue;
+				var listSound:Sound = @:privateAccess s._sound;
+				if (listSound == sound) s.stop();
+			}
+		}
+	}
+
+	// 释放单条流式试听：先停掉引用它的 FlxSound，再关 Sound / 清 Vorbis 句柄。
+	static function releaseStreamSound(file:String):Bool
+	{
+		var entry = _streamSounds.get(file);
+		if (entry == null) return false;
+
+		_streamSounds.remove(file);
+		stopSoundsUsing(entry.sound);
+		try entry.sound.close() catch (e:Dynamic) {}
+		try entry.vorbis.clear() catch (e:Dynamic) {}
+		return true;
+	}
+
+	// 兜底：清理所有流式试听句柄（正常流程由 FreeplayState.clearPreviewSounds 逐条释放）。
+	static function releaseAllStreamSounds():Void
+	{
+		if (_streamSounds == null || !_streamSounds.keys().hasNext()) return;
+		var paths:Array<String> = [];
+		for (p in _streamSounds.keys()) paths.push(p);
+		for (p in paths) releaseStreamSound(p);
+	}
+
 	// 从 currentTrackedSounds 中移除指定音频缓存，并尽力释放其底层 asset 与解码数据，
 	// 让该 Sound 变为孤儿后能被 GC 回收。仅在确认不再播放该音频时调用。
+	// 流式试听（_streamSounds）走上面的 releaseStreamSound，优先处理。
 	public static function releaseSoundCache(file:String):Void
 	{
-		if (file == null || file.length == 0 || !currentTrackedSounds.exists(file))
-			return;
+		if (file == null || file.length == 0) return;
+		if (releaseStreamSound(file)) return;
+		if (!currentTrackedSounds.exists(file)) return;
 		currentTrackedSounds.remove(file);
 		var lruIdx:Int = _soundLru.indexOf(file);
 		if (lruIdx >= 0) _soundLru.splice(lruIdx, 1);
@@ -1052,6 +1163,12 @@ inline static public function inst(song:String, ?specialInst:String = null, ?mod
 	}
 
 	public static var currentTrackedSounds:Map<String, Sound> = [];
+
+	// Freeplay 流式试听句柄：path -> { sound, vorbis }。
+	// 这些 Sound 不在 currentTrackedSounds 里（不参与整文件解码缓存 / LRU 淘汰），
+	// 必须由 releaseStreamSound() 显式 close() + clear()，否则 Vorbis 文件句柄会一直占着。
+	static var _streamSounds:Map<String, {sound:Sound, vorbis:Dynamic}> = [];
+	static var _streamLogDone:Bool = false;
 
 	// 音频解码 LRU（2026-11-20）：Sound.fromFile 会把整首 OGG 解码成 PCM 常驻，
 	// 一首 3min 立体声约 30MB。旧实现只增不减，长时间游玩/浏览后音频缓存单调膨胀，
