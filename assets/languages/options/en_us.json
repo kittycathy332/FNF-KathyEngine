@@ -292,7 +292,7 @@
     "max_hold_covers_desc": "Maximum number of hold cover effects that can exist at once. Only works when Hold Cover Limit is ON.",
     "loading_threads_desc": "Number of threads used to preload assets when entering a song (1 = single-threaded; higher = more parallel loading but uses more memory).",
     "cpu_schedule_mode": "CPU Scheduling Mode",
-    "cpu_schedule_mode_desc": "Android only. Raising priority makes the game thread less likely to be scheduled on slower cores. Pinning to big/mid cores may reduce latency but increases heat and power use; results vary by device.",
+    "cpu_schedule_mode_desc": "Android only. Raising priority makes the game thread less likely to be scheduled on slower cores.\nBig/mid core pinning further favors performance cores for the game thread, while keeping loading and other background tasks off the strongest core to reduce contention.\nIncreases heat and power use; results vary by device.",
     "cpu_schedule_mode_off": "Do Not Intervene",
     "cpu_schedule_mode_priority": "Raise Priority (Recommended)",
     "cpu_schedule_mode_big_cores": "Priority + Big/Mid Core Pinning (Experimental)",

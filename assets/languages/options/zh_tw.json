@@ -286,7 +286,7 @@
     "max_hold_covers_desc": "可同時顯示的長條光效最大數量\n僅在開啟長條光效數量限制時生效。",
     "loading_threads_desc": "進入歌曲時資源預加載所用的線程數\n1=單線程，越高加載越並行但更佔內存",
     "cpu_schedule_mode": "CPU 調度模式",
-    "cpu_schedule_mode_desc": "僅 Android 生效。提升優先順序可減少主執行緒被調度到低效核心的機會；綁定中大核心還可能降低延遲，但會增加發熱與耗電，實際效果因裝置而異。",
+    "cpu_schedule_mode_desc": "僅 Android 生效。提升優先順序可減少主執行緒被調度到低效核心的機會。\n中大核心綁定會進一步讓主執行緒優先使用效能核心，同時讓載入等背景任務避開最強的核心，減少爭搶。\n會增加發熱與耗電，實際效果因裝置而異。",
     "cpu_schedule_mode_off": "不干預",
     "cpu_schedule_mode_priority": "提升優先順序（建議）",
     "cpu_schedule_mode_big_cores": "優先順序 + 中大核心綁定（實驗性）",

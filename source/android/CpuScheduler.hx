@@ -5,9 +5,11 @@ package android;
  *
  * 策略由 backend.ClientPrefs.data.cpuScheduleMode 决定：
  *   OFF       完全不动系统调度
- *   PRIORITY  仅提高主线程优先级（默认）
- *   BIG_CORES 在 PRIORITY 基础上，尝试把主线程/加载线程绑到中大核
+ *   PRIORITY  仅提高主线程优先级（默认），加载线程降为后台优先级
+ *   BIG_CORES 在 PRIORITY 基础上：主线程绑可见的中大核，加载线程避开最强核
  *
+ * 加载线程的绑核基准是应用实际可见的核心集合（cpuset 允许的范围），
+ * 而不是 sysfs 里的全部核心——物理小核通常不在应用 cpuset 内，绑了会失败。
  * 非 Android / 非 cpp 平台全部为空操作。所有 native 调用都带失败降级：
  * 读不到 sysfs、cpuset 不允许、sched_setaffinity 返回错误时保持系统默认调度。
  */
@@ -24,7 +26,9 @@ class CpuScheduler
 	static var originalMask:Int = 0;
 	static var stored:Bool = false;
 	static var cachedBigMask:Int = -1;
+	static var cachedBgMask:Int = -1;
 	static var statusLogged:Bool = false;
+	static var bgStatusLogged:Bool = false;
 
 	public static function apply():Void
 	{
@@ -77,17 +81,21 @@ class CpuScheduler
 		#end
 	}
 
-	/** 加载线程使用普通优先级，避免抢主线程；BIG_CORES 模式下继承大核 mask。 */
+	/**
+	 * 加载线程走后台优先级，并在 BIG_CORES 模式下避开最强核，
+	 * 把 X3 / 超大核尽量留给游戏主线程。探测失败时只降优先级、不绑核。
+	 */
 	public static function applyForLoadingThread():Void
 	{
 		#if (cpp && android)
 		var mode:String = backend.ClientPrefs.data.cpuScheduleMode;
 		if (mode == null || mode == 'OFF') return;
-		nativeSetPriority(0);
+		nativeSetPriority(10); // THREAD_PRIORITY_BACKGROUND，低于主线程的 -4
 		if (mode == 'BIG_CORES')
 		{
-			var mask:Int = getBigCoreMask();
+			var mask:Int = getBackgroundMask();
 			if (mask != 0) nativeSetAffinity(mask);
+			logBgStatusOnce(mask);
 		}
 		#end
 	}
@@ -108,6 +116,62 @@ class CpuScheduler
 			+ ' requestedMask=' + requestedMask
 			+ ' currentMask=' + nativeGetAffinity()
 			+ ' priority=' + nativeGetPriority());
+		#end
+	}
+
+	static function logBgStatusOnce(mask:Int):Void
+	{
+		#if (cpp && android)
+		if (bgStatusLogged) return;
+		bgStatusLogged = true;
+		trace('[CpuScheduler] loadingThreadMask=' + mask
+			+ ' visibleMask=' + originalMask
+			+ ' currentMask=' + nativeGetAffinity()
+			+ ' priority=' + nativeGetPriority());
+		#end
+	}
+
+	/**
+	 * 后台线程可用的核心 = 应用可见核心 - 频率最高的那颗。
+	 * 用 originalMask（cpuset 允许的核）当基准，绝不用 sysfs 的全部核心，
+	 * 否则会尝试绑到应用不可见的物理小核而返回 EINVAL。
+	 * 频率读不到 / 只剩 1 个可见核 / 结果为空时返回 0，表示不绑核。
+	 */
+	static function getBackgroundMask():Int
+	{
+		#if (cpp && android)
+		if (cachedBgMask >= 0) return cachedBgMask;
+		cachedBgMask = 0;
+
+		var visible:Int = originalMask;
+		if (visible == 0) visible = nativeGetAffinity();
+		if (visible == 0) return 0;
+
+		var cores:Array<Int> = [];
+		for (i in 0...31)
+			if ((visible & (1 << i)) != 0) cores.push(i);
+		if (cores.length <= 1) return 0; // 只有一个核，不排除，保持默认
+
+		var bestCore:Int = -1;
+		var bestFreq:Int = 0;
+		for (core in cores)
+		{
+			var freq:Int = readCoreMaxFreq(core);
+			if (freq > bestFreq)
+			{
+				bestFreq = freq;
+				bestCore = core;
+			}
+		}
+		// 读不到任何频率信息就不猜，保持系统默认调度（兼容性优先）
+		if (bestCore < 0 || bestFreq <= 0) return 0;
+
+		var mask:Int = visible & ~(1 << bestCore);
+		if (mask == 0 || mask == visible) return 0;
+		cachedBgMask = mask;
+		return mask;
+		#else
+		return 0;
 		#end
 	}
 
