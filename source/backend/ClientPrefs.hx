@@ -105,21 +105,16 @@ import haxe.io.BytesInput;
 	//   'off'          — 完全禁用：空按总是触发完整 miss 惩罚（noteMissPress）
 	public var ghostTappingMode:String = 'always';
 
-	// Bool 兼容层（真实字段，FlxSave 可反射）—— 供旧模组/脚本调用：
+	// Bool 兼容层（真实字段，FlxSave 可反射）—— 供旧模组/脚本读取：
 	//   读取：ghostTappingMode != 'off'
-	//   写入 true  → ghostTappingMode='always'
-	//   写入 false → ghostTappingMode='off'
-	// 注意：主逻辑一律读 ghostTappingMode，此 Bool 仅为模组兼容
+	// 注意：主逻辑一律读 ghostTappingMode；此 Bool 是由模式派生出的镜像，
+	// 不再支持通过写入它反推模式（四种模式无法用 Bool 完整表达）。
 	public var ghostTapping:Bool = true;
 	public var preciseHit:Bool = true; // 毫秒级精确判定：按键瞬间用音频时钟同步 songPosition，并实时计算判定窗口（替代上一帧缓存的 canBeHit）
 
 	// ===== 低延迟 / 性能模式 =====
 	// 自动重同步：弱机卡顿时，引擎会检测音频与逻辑不同步并跳回正确位置。关闭后不会“倒带”，改由玩家手动校准。
 	public var autoResync:Bool = true;
-	// 帧自适应同步：根据目标帧率动态调整 songPosition 向音频时钟的收敛速度，低帧时更平滑、高帧时更跟手。
-	public var useFrameAdaptiveSync:Bool = false;
-	// 同步速度倍率（仅 useFrameAdaptiveSync 启用时生效），范围 0.1 ~ 10，默认 1.0。
-	public var syncSpeedMultiplier:Float = 1.0;
 	// 提前剔除已错过音符的渲染：已错过且离开屏幕（或到达极晚阈值）的音符不再参与绘制，降低 SPAM 谱渲染负担。
 	public var hideMissedNotes:Bool = true;
 
@@ -217,7 +212,6 @@ import haxe.io.BytesInput;
 	public var badWindow:Float = 135.00;
 	public var shitWindow:Float = 180.00; // Shit判定窗口（作为safeZoneOffset上限）
 	public var useShitWindowAsSafeZone:Bool = true; // 是否使用shitWindow替代safeFrames计算safeZoneOffset
-	public var softJudgmentEdge:Bool = false; // 是否在判定窗口边缘启用软边缘插值（避免卡边界时判定跳变）
 	public var safeFrames:Float = 10.0;
 	public var guitarHeroSustains:Bool = true;
 	public var breakComboOnBad:Bool = false; // 命中 bad 时断连
@@ -859,6 +853,9 @@ class ClientPrefs {
 		else if (data.ghostTappingMode == 'vslice') data.ghostTappingMode = 'whenSinging';
 		else if (data.ghostTappingMode == 'cooldown') data.ghostTappingMode = 'whenSinging';
 		else if (data.ghostTappingMode == 'disabled') data.ghostTappingMode = 'off';
+
+		// 兼容 Bool 始终跟随当前模式（设置页/回放会直接改 String，避免 Bool 过期）
+		data.ghostTapping = data.ghostTappingMode != 'off';
 		
 		// 确保 soundTrayStyle 被正确初始化
 		if (data.soundTrayStyle == null) {
@@ -964,20 +961,12 @@ class ClientPrefs {
 			data.shitWindow = 180.0;
 		if (!Reflect.hasField(FlxG.save.data, 'useShitWindowAsSafeZone'))
 			data.useShitWindowAsSafeZone = true;
-		if (!Reflect.hasField(FlxG.save.data, 'softJudgmentEdge'))
-			data.softJudgmentEdge = false;
 
 		// 为 1.5.x 新增的打击音随偏移变调字段填充默认值（兼容老存档升级）
 		if (!Reflect.hasField(FlxG.save.data, 'hitsoundPitchOffset'))
 			data.hitsoundPitchOffset = false;
 		if (!Reflect.hasField(FlxG.save.data, 'hitsoundPitchRange') || data.hitsoundPitchRange <= 0)
 			data.hitsoundPitchRange = 0.25;
-
-		// 为帧自适应同步新增字段填充默认值（兼容老存档升级）
-		if (!Reflect.hasField(FlxG.save.data, 'useFrameAdaptiveSync'))
-			data.useFrameAdaptiveSync = false;
-		if (!Reflect.hasField(FlxG.save.data, 'syncSpeedMultiplier') || data.syncSpeedMultiplier <= 0)
-			data.syncSpeedMultiplier = 1.0;
 
 		// 向后兼容：将旧版 Bool 类型的 rmPerfect 转换为新版 String 三选一
 		// 旧 false → 'enable'(正常), 旧 true → 'remove'(完全移除), 新存档直接为 String

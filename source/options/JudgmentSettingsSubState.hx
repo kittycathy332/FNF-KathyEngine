@@ -124,12 +124,21 @@ class JudgmentSettingsSubState extends BaseOptionsMenu
 			STRING,
 			['default', 'rhythm']);
 		addOption(option);
-		var option:Option = new Option(Language.get('ghost_tapping'),
+		var ghostTapOption:Option = new Option(Language.get('ghost_tapping'),
 			Language.get("ghosttapping_desc"),
 			'ghostTappingMode',
 			STRING,
 			['off', 'whenNotSinging', 'whenSinging', 'always']);
-		addOption(option);
+		ghostTapOption.valueLocalizations = [
+			'off' => Language.get('ghost_tapping-off'),
+			'whenNotSinging' => Language.get('ghost_tapping-whenNotSinging'),
+			'whenSinging' => Language.get('ghost_tapping-whenSinging'),
+			'always' => Language.get('ghost_tapping-always')
+		];
+		ghostTapOption.onChange = function() {
+			ClientPrefs.data.ghostTapping = ClientPrefs.data.ghostTappingMode != 'off';
+		};
+		addOption(ghostTapOption);
 		var option:Option = new Option(Language.get('rating_offset'),
 			Language.get("ratingoffset_desc"),
 			'ratingOffset',
@@ -217,11 +226,6 @@ class JudgmentSettingsSubState extends BaseOptionsMenu
 			STRING,
 			['off', 'extend', 'earlyHit', 'both']);
 		addOption(option);
-		var softEdgeOption:Option = new Option(Language.get('soft_judgment_edge'),
-			Language.get("softedge_desc", ["在判定窗口的最外 20% 边缘启用软插值，避免卡边界时出现判定跳变"]),
-			'softJudgmentEdge',
-			BOOL);
-		addOption(softEdgeOption);
 
 
 
@@ -244,22 +248,6 @@ class JudgmentSettingsSubState extends BaseOptionsMenu
 			Language.get("auto_song_resync_desc"),
 			'autoResync',
 			BOOL);
-		addOption(option);
-		var option:Option = new Option(Language.get('frame_adaptive_sync'),
-			Language.get("frame_adaptive_sync_desc"),
-			'useFrameAdaptiveSync',
-			BOOL);
-		addOption(option);
-		var option:Option = new Option(Language.get('sync_speed_multiplier'),
-			Language.get("sync_speed_multiplier_desc"),
-			'syncSpeedMultiplier',
-			FLOAT);
-		option.displayFormat = '%v X';
-		option.scrollSpeed = 2;
-		option.minValue = 0.1;
-		option.maxValue = 10;
-		option.changeValue = 0.1;
-		option.decimals = 1;
 		addOption(option);
 
 		presetDependentOptions = [perfectWindowOption, sickWindowOption, goodWindowOption, badWindowOption, shitWindowOption];

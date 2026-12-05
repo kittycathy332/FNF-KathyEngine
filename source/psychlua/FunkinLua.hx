@@ -197,7 +197,7 @@ class FunkinLua {
 		set('downscroll', ClientPrefs.data.downScroll);
 		set('middlescroll', ClientPrefs.data.middleScroll);
 		set('framerate', ClientPrefs.data.framerate);
-		set('ghostTapping', ClientPrefs.data.ghostTappingMode == 'psych');
+		set('ghostTapping', ClientPrefs.data.ghostTappingMode != 'off');
 		set('ghostTappingMode', ClientPrefs.data.ghostTappingMode);
 		set('hideHud', ClientPrefs.data.hideHud);
 		set('timeBarType', ClientPrefs.data.timeBarType);

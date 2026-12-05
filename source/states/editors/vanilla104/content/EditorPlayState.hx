@@ -706,7 +706,8 @@ class EditorPlayState extends MusicBeatSubstate
 
 		plrInputNotes.sort(PlayState.sortHitNotes);
 
-		var shouldMiss:Bool = ClientPrefs.data.ghostTappingMode != 'psych';
+		// 原版为 !ClientPrefs.data.ghostTapping；这里按模式派生，只有 off 会在编辑器里惩罚空按
+		var shouldMiss:Bool = ClientPrefs.data.ghostTappingMode == 'off';
 
 		if (plrInputNotes.length != 0) { // slightly faster than doing `> 0` lol
 			var funnyNote:Note = plrInputNotes[0]; // front note

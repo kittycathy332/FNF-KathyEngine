@@ -5256,10 +5256,7 @@ tempScore += '${lblScore}: ${songScore}';
 				Conductor.songPosition += elapsed * 1000 * playbackRate;
 				if (Conductor.songPosition >= Conductor.offset)
 				{
-					var _syncK:Float = ClientPrefs.data.useFrameAdaptiveSync
-					? 5 * (ClientPrefs.data.framerate / 60) * ClientPrefs.data.syncSpeedMultiplier
-					: 5;
-				Conductor.songPosition = FlxMath.lerp(FlxG.sound.music.time + Conductor.offset, Conductor.songPosition, Math.exp(-elapsed * _syncK));
+					Conductor.songPosition = FlxMath.lerp(FlxG.sound.music.time + Conductor.offset, Conductor.songPosition, Math.exp(-elapsed * 5));
 					var timeDiff:Float = Math.abs((FlxG.sound.music.time + Conductor.offset) - Conductor.songPosition);
 					if (timeDiff > 1000 * playbackRate)
 						Conductor.songPosition = Conductor.songPosition + 1000 * FlxMath.signOf(timeDiff);
@@ -8288,13 +8285,10 @@ tempScore += '${lblScore}: ${songScore}';
 	// 空按箭头处理：根据 ghostTappingMode 走不同分支
 	private function handleGhostTap(key:Int):Void
 	{
-		// Bool 兼容层同步 —— 模组运行时改 ghostTapping Bool 能生效
+		// Bool 兼容层同步 —— 四种模式为准，Bool 只作读取镜像。
+		// 旧逻辑会在 Bool 过期时反向覆盖模式，导致设置页选的 'off/总是惩罚' 被翻回 'always'。
 		var curMode:String = ClientPrefs.data.ghostTappingMode;
-		var expectBool:Bool = curMode != 'off';
-		if (ClientPrefs.data.ghostTapping != expectBool)
-		{
-			ClientPrefs.data.ghostTappingMode = ClientPrefs.data.ghostTapping ? 'always' : 'off';
-		}
+		ClientPrefs.data.ghostTapping = curMode != 'off';
 		switch (ClientPrefs.data.ghostTappingMode)
 		{
 			case 'always':
