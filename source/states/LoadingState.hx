@@ -1042,6 +1042,13 @@ class LoadingState extends MusicBeatState
 	public static function startThreads()
 	{
 		mutex = new Mutex();
+
+		// 流式播放开启时，加载界面不再整首预解码 Inst / Voices：
+		// 由 PlayState 在开唱时按缓冲边解码边播，否则这里会先把整首 PCM 解进内存，抵消流式收益。
+		// 在计算 loadMax 之前清空，保证进度条计数与实际调度任务一致。
+		if (ClientPrefs.data.streamSongAudio)
+			songsToPrepare = [];
+
 		loadMax = imagesToPrepare.length + soundsToPrepare.length + musicToPrepare.length + songsToPrepare.length;
 		loaded = 0;
 

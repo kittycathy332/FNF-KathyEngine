@@ -128,6 +128,13 @@ class AudioSettingsSubState extends BaseOptionsMenu
 		option.changeValue = 0.02;
 		option.decimals = 2;
 		addOption(option);
+		// 歌曲音频流式播放：进入歌曲时边解码边播，降低加载耗时与内存占用
+		option = new Option(Language.get('stream_song_audio'),
+			Language.get('stream_song_audio_desc'),
+			'streamSongAudio',
+			BOOL);
+		addOption(option);
+
 		option = new Option(Language.get('pause_music'),
 			Language.get("pausemusic_desc"),
 			'pauseMusic',

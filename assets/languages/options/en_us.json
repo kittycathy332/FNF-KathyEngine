@@ -176,6 +176,8 @@
     "hud_zoomstyle_desc": "Adjust the zoom style of the HUD elements.",
     "bgvol_desc": "Enable background volume adjustment.\nThis requires 'Auto Pause' to be disabled.",
     "bgvol_level_desc": "Adjust the volume when the game is in the background\nRequires 'Auto Pause' to be disabled",
+    "stream_song_audio": "Stream Song Audio",
+    "stream_song_audio_desc": "Decode and play song audio on the fly when entering a song, reducing load time and memory use. Disable to fully decode the entire track into memory beforehand.\nAudio-visualizer scripts and stages still work in streaming mode. Takes effect on the next song.",
     "gameplay_combospr_desc": "When notes are hit, adds a pop-up effect for the 'Combo' sprite",
     "fixed_timestep_desc": "Use fixed timestep\nMay alleviate frame drops, but causes game visual lag at low FPS",
     "ratcounter_desc": "Enable the rating counter to display the number of hits for each rating type.",

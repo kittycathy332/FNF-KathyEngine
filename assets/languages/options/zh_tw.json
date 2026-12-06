@@ -217,6 +217,8 @@
     "hud_zoomstyle_desc": "調整HUD元素的縮放樣式",
     "bgvol_desc": "啟用背景音量調整功能\n前提是停用了「Auto Pause」選項",
     "bgvol_level_desc": "調整遊戲處於後臺時的音量\n當然，前提是禁用了「Auto Pause」",
+    "stream_song_audio": "串流播放歌曲音訊",
+    "stream_song_audio_desc": "進入歌曲時邊解碼邊播放，降低載入耗時與記憶體佔用；關閉後會在開始前把整首音訊解碼進記憶體。\n串流模式下音訊頻譜視覺化仍可正常運作。變更在下次進入歌曲時生效。",
     "gameplay_combospr_desc": "命中音符時，加入「Combo」精靈 的彈出效果",
     "fixed_timestep_desc": "使用固定時間步長\n可以緩解畫面丟幀，但是低幀率時會導致遊戲畫面滯後",
     "ratcounter_desc": "啟用評分計數器以顯示每種評分類型的命中次數",

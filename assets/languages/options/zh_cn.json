@@ -176,6 +176,8 @@
     "hud_zoomstyle_desc": "调整HUD元素的缩放效果",
     "bgvol_desc": "启用后台音量调整功能\n前提是禁用了「Auto Pause」选项",
     "bgvol_level_desc": "调整游戏处于后台时的音量\n当然，前提是禁用了「Auto Pause」",
+    "stream_song_audio": "流式播放歌曲音频",
+    "stream_song_audio_desc": "进入歌曲时边解码边播放，降低加载耗时与内存占用；关闭后会在开始前把整首音频解码进内存。\n流式模式下音频频谱可视化仍可正常工作。更改在下次进入歌曲时生效。",
     "gameplay_combospr_desc": "命中音符时，加入「Combo」精灵 的弹出效果",
     "rating_fall_style_desc": "修改 评级精灵 的下落动画效果",
     "camellia_scale_mode_desc": "Camellia 风格的缩放基准\nProportional：沿用引擎现有大小，仅额外添加回弹动画\nOriginal：照搬 VSCam 原版数值，判定贴图会明显偏小，最大程度还原原版观感",

@@ -643,32 +643,91 @@ class PlayState extends MusicBeatState
 	var _opponentBarBuf:Array<funkin.vis.dsp.Bar> = [];
 	var _playerBarBuf:Array<funkin.vis.dsp.Bar> = [];
 
+	/**
+	 * 频谱分析需要完整的 PCM（buffer.data）。流式音频只保留解码缓冲，
+	 * data 为空——此时跳过分析器初始化，避免 modchart 每帧取电平时抛异常。
+	 */
+	static function canInitAnalyzer(source:Dynamic):Bool
+	{
+		if (source == null) return false;
+		var buffer:Dynamic = source.buffer;
+		if (buffer == null || buffer.data == null) return false;
+		return buffer.data.length > 0;
+	}
+
 	public function initAnalyzer(barCount:Int, maxDelta:Float = 0.01, peakHold:Int = 30) {
 		@:privateAccess
-		if (FlxG.sound.music == null || FlxG.sound.music._channel == null || FlxG.sound.music._channel.__audioSource == null) return;
+		if (FlxG.sound.music == null || FlxG.sound.music._channel == null) return;
 
-		@:privateAccess
-		audioAnalyzer = new SpectralAnalyzer(FlxG.sound.music._channel.__audioSource, barCount, maxDelta, peakHold);
+		// 重复调用时先释放旧的流式句柄，避免每 init 一次多开一个 Vorbis 文件
+		disposeAnalyzer(audioAnalyzer);
+		audioAnalyzer = null;
+
+		var musicSound:Sound = @:privateAccess FlxG.sound.music._sound;
+		var streamPath:String = Paths.findStreamSoundPath(musicSound);
+		if (streamPath != null)
+		{
+			// 流式播放没有完整 PCM，改用按播放位置解码窗口的流式分析器
+			try
+			{
+				audioAnalyzer = new backend.audio.StreamSpectralAnalyzer(streamPath, barCount, maxDelta, peakHold);
+			}
+			catch (e:Dynamic)
+			{
+				trace('[AUDIO] stream analyzer init failed: $e');
+			}
+		}
+		else
+		{
+			@:privateAccess
+			if (!canInitAnalyzer(FlxG.sound.music._channel.__audioSource)) return;
+
+			@:privateAccess
+			audioAnalyzer = new SpectralAnalyzer(FlxG.sound.music._channel.__audioSource, barCount, maxDelta, peakHold);
+		}
 
 		#if desktop
-		audioAnalyzer.fftN = 256;
+		if (audioAnalyzer != null) audioAnalyzer.fftN = 256;
 		#end
 	}
 
 	public function getAudioLevels() {
+		if (audioAnalyzer == null) return null;
 		var levels = audioAnalyzer.getLevels(_audioBarBuf);
 		return [for (i in levels) i.value];
 	}
 
 	public function initOpponentAnalyzer(barCount:Int, maxDelta:Float = 0.01, peakHold:Int = 30) {
 		@:privateAccess
-		if (opponentVocals == null || opponentVocals._channel == null || opponentVocals._channel.__audioSource == null) return;
+		if (opponentVocals == null || opponentVocals._channel == null) return;
 
-		@:privateAccess
-		opponentAudioAnalyzer = new SpectralAnalyzer(opponentVocals._channel.__audioSource, barCount, maxDelta, peakHold);
+		disposeAnalyzer(opponentAudioAnalyzer);
+		opponentAudioAnalyzer = null;
+
+		var vocalSound:Sound = @:privateAccess opponentVocals._sound;
+		var streamPath:String = Paths.findStreamSoundPath(vocalSound);
+		if (streamPath != null)
+		{
+			try
+			{
+				opponentAudioAnalyzer = new backend.audio.StreamSpectralAnalyzer(streamPath, barCount, maxDelta, peakHold);
+			}
+			catch (e:Dynamic)
+			{
+				trace('[AUDIO] opponent stream analyzer init failed: $e');
+			}
+		}
+		else
+		{
+			@:privateAccess
+			if (!canInitAnalyzer(opponentVocals._channel.__audioSource)) return;
+
+			@:privateAccess
+			opponentAudioAnalyzer = new SpectralAnalyzer(opponentVocals._channel.__audioSource, barCount, maxDelta, peakHold);
+		}
 
 		#if desktop
-		opponentAudioAnalyzer.fftN = 256;
+		if (opponentAudioAnalyzer != null) opponentAudioAnalyzer.fftN = 256;
 		#end
 	}
 
@@ -680,13 +739,35 @@ class PlayState extends MusicBeatState
 
 	public function initPlayerAnalyzer(barCount:Int, maxDelta:Float = 0.01, peakHold:Int = 30) {
 		@:privateAccess
-		if (vocals == null || vocals._channel == null || vocals._channel.__audioSource == null) return;
+		if (vocals == null || vocals._channel == null) return;
 
-		@:privateAccess
-		playerAudioAnalyzer = new SpectralAnalyzer(vocals._channel.__audioSource, barCount, maxDelta, peakHold);
+		disposeAnalyzer(playerAudioAnalyzer);
+		playerAudioAnalyzer = null;
+
+		var vocalSound:Sound = @:privateAccess vocals._sound;
+		var streamPath:String = Paths.findStreamSoundPath(vocalSound);
+		if (streamPath != null)
+		{
+			try
+			{
+				playerAudioAnalyzer = new backend.audio.StreamSpectralAnalyzer(streamPath, barCount, maxDelta, peakHold);
+			}
+			catch (e:Dynamic)
+			{
+				trace('[AUDIO] player stream analyzer init failed: $e');
+			}
+		}
+		else
+		{
+			@:privateAccess
+			if (!canInitAnalyzer(vocals._channel.__audioSource)) return;
+
+			@:privateAccess
+			playerAudioAnalyzer = new SpectralAnalyzer(vocals._channel.__audioSource, barCount, maxDelta, peakHold);
+		}
 
 		#if desktop
-		playerAudioAnalyzer.fftN = 256;
+		if (playerAudioAnalyzer != null) playerAudioAnalyzer.fftN = 256;
 		#end
 	}
 
@@ -694,6 +775,23 @@ class PlayState extends MusicBeatState
 		if (playerAudioAnalyzer == null) return null;
 		var levels = playerAudioAnalyzer.getLevels(_playerBarBuf);
 		return [for (i in levels) i.value];
+	}
+
+	/** 释放流式频谱分析器另开的 Vorbis 解码句柄（普通分析器无需处理）。 */
+	function disposeAudioAnalyzers():Void
+	{
+		disposeAnalyzer(audioAnalyzer);
+		disposeAnalyzer(opponentAudioAnalyzer);
+		disposeAnalyzer(playerAudioAnalyzer);
+		audioAnalyzer = null;
+		opponentAudioAnalyzer = null;
+		playerAudioAnalyzer = null;
+	}
+
+	static function disposeAnalyzer(analyzer:Dynamic):Void
+	{
+		if (analyzer != null && Std.isOfType(analyzer, backend.audio.StreamSpectralAnalyzer))
+			(cast analyzer : backend.audio.StreamSpectralAnalyzer).dispose();
 	}
 
 	override public function create()
@@ -2951,11 +3049,20 @@ tempScore += '${lblScore}: ${songScore}';
 		var prevModDir:String = Mods.currentModDirectory;
 
 
-		// 用 loadSongAudio（不回退 funkin）判定该模组是否真有这首曲子的音频，避免被原生同名资源误导。
+		// 按设置选择音频加载方式：流式（边解码边播）或整首解码进内存。
+		// 流式只在 .ogg + lime_vorbis 下生效，其余情况 Paths 内部自动回退。
+		function loadSongAudioPref(song:String, fileBase:String, modDir:String):Sound
+		{
+			return ClientPrefs.data.streamSongAudio
+				? Paths.loadSongAudioStream(song, fileBase, modDir)
+				: Paths.loadSongAudio(song, fileBase, modDir);
+		}
+
+		// 只做文件存在性探测，绝不触发解码（原实现 loadSongAudio 会把每个候选完整解码一遍）。
 		function modHasAudio(mod:String, song:String, fileBase:String):Bool
 		{
-			// mod 为空 => 内置 base_game，绝不被原生同名资源误导（loadSongAudio 空 modDir 即查 assets/songs）。
-			return Paths.loadSongAudio(song, fileBase, mod) != null;
+			// mod 为空 => 内置 base_game，绝不被原生同名资源误导（空 modDir 即查 assets/songs）。
+			return Paths.songAudioExists(song, fileBase, mod);
 		}
 
 		// 探测某 mod 是否含有该曲音频：含 SpecialInst/SpecialVocal 的带后缀文件也算（与 ChartingState/FreeplayState 一致）。
@@ -3013,7 +3120,7 @@ tempScore += '${lblScore}: ${songScore}';
 				// 优先 Voices-{角色}-SpecialVocal > Voices-Player/Opponent-SpecialVocal > Voices-SpecialVocal，命中即止（任一存在即可）。
 				if (songData.specialVocal != null && songData.specialVocal.length > 0)
 					fileBase += '-' + songData.specialVocal;
-				var snd:Sound = Paths.loadSongAudio(songData.song, fileBase, audioModDir);
+				var snd:Sound = loadSongAudioPref(songData.song, fileBase, audioModDir);
 				// 离线渲染：登记真正加载成功的人声文件，避免合成阶段把多个候选版本叠加
 				if (snd != null && snd.length > 0 && backend.RenderClock.active)
 					backend.RenderClock.registerSongAudio(Paths.getSongAudioPath(songData.song, fileBase, audioModDir));
@@ -3032,7 +3139,7 @@ tempScore += '${lblScore}: ${songScore}';
 			// 对手侧不回退到无后缀 Voices：那是玩家侧已经在播放的合并轨。
 			// 与 ChartingState 保持一致 —— 只有找到对手专属轨时才加载 opponentVocals，
 			// 让 opponentVocals.length <= 0 的合并轨分支真正生效。
-			// loadSongAudio 带缓存，同源文件必返回同一 Sound 引用，这里再兜底判一次重。
+			// 加载函数带缓存（流式按 _streamSounds、整文件按 currentTrackedSounds），同源文件必返回同一引用，这里再兜底判一次重。
 			if (oppVocals != null && oppVocals == playerVocals) oppVocals = null;
 			if (oppVocals != null && oppVocals.length > 0) opponentVocals.loadEmbedded(oppVocals);
 			}
@@ -3050,7 +3157,7 @@ tempScore += '${lblScore}: ${songScore}';
 		try
 		{
 			var instFileBase:String = (songData.specialInst != null && songData.specialInst.length > 0) ? 'Inst-${songData.specialInst}' : 'Inst';
-			var instSound:Sound = Paths.loadSongAudio(songData.song, instFileBase, audioModDir);
+			var instSound:Sound = loadSongAudioPref(songData.song, instFileBase, audioModDir);
 			inst.loadEmbedded(instSound);
 			// 离线渲染：只登记这一个实际加载的伴奏，不再把所有 Inst-* 变体都混进成片
 			if (instSound != null && backend.RenderClock.active)
@@ -9107,6 +9214,9 @@ tempScore += '${lblScore}: ${songScore}';
 
 		NoteSplash.configs.clear();
 		instance = null;
+
+		// 释放流式频谱分析器的第二个 Vorbis 句柄（普通分析器为空操作）
+		disposeAudioAnalyzers();
 
 		// 退出/重开歌曲时释放本局加载的贴图/音频缓存：否则这些资源被 localTrackedAssets
 		// 永久钉住，回到菜单后 GC 无法回收，内存从 ~100MB 累积到 ~500MB 不回落。

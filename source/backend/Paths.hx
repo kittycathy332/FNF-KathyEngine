@@ -709,6 +709,15 @@ inline static public function inst(song:String, ?specialInst:String = null, ?mod
 		return loadSongAudio(song, fileBase, modDir);
 	}
 
+	/** 反查某个 Sound 是否来自流式加载，返回其文件路径；不是流式则返回 null。 */
+	public static function findStreamSoundPath(sound:Sound):String
+	{
+		if (sound == null) return null;
+		for (path => entry in _streamSounds)
+			if (entry.sound == sound) return path;
+		return null;
+	}
+
 	// 与 loadSongAudio 完全一致的绝对路径解析，供外部按路径释放音频缓存时复用，
 	// 确保"释放"与"缓存"使用同一 key，避免路径不一致导致缓存永远清不掉。
 	// 模组路径先经 resolveModPath 还原磁盘真实文件名（大小写 / 空格 / % / 标点差异），

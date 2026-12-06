@@ -120,6 +120,13 @@ class ABotSpeaker extends FlxSpriteGroup
 	#if funkin.vis
 	public function initAnalyzer()
 	{
+		// 流式音频没有完整 PCM（buffer.data 为空），频谱分析无法工作，跳过即可
+		@:privateAccess
+		if (snd == null || snd._channel == null || snd._channel.__audioSource == null
+			|| snd._channel.__audioSource.buffer == null
+			|| snd._channel.__audioSource.buffer.data == null
+			|| snd._channel.__audioSource.buffer.data.length == 0) return;
+
 		@:privateAccess
 		analyzer = new SpectralAnalyzer(snd._channel.__audioSource, 7, 0.1, 40);
 	

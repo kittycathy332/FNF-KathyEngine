@@ -169,6 +169,8 @@ import haxe.io.BytesInput;
 	// 变调强度：命中窗口边缘处相对基础音高的偏移比例（如 0.25 = ±25% 音高）
 	public var hitsoundPitchRange:Float = 0.25;
 	public var pauseMusic:String = 'Tea Time';
+	// 歌曲音频流式播放：true=边解码边播（省内存/加载快），false=整首解码进内存
+	public var streamSongAudio:Bool = true;
 	// 主菜单音乐：'Default' 使用标准 freakyMenu；其它值对应 assets/music/freakyMenu-<选项名>.<SOUND_EXT>（文件需自备）
 	public var daMenuMusic:String = 'Default';
 	// 画面每拍缩放特效（标题界面 3%，主界面 1.5%）：true=开启，false=关闭
