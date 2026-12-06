@@ -64,6 +64,8 @@ class FunkinLua {
 	public static var customFunctions:Map<String, Dynamic> = new Map<String, Dynamic>();
 
 	public function new(scriptName:String) {
+		var __luaT0:Float = Sys.time();
+
 		// 性能优化：优先取 LoadingState 后台线程预读的 Lua 文件内容（纯 I/O 预读，未创建 VM/未执行）。
 		// 命中时用 dostring(预读内容) 代替 dofile(读盘)，主线程跳过同步读盘（编译+执行仍在主线程，语义不变，onCreate 不受影响）。
 		// 未命中时走原 dofile 读盘路径。
@@ -1778,6 +1780,7 @@ class FunkinLua {
 		trace('lua file loaded succesfully:' + scriptName);
 
 		call('onCreate', []);
+		trace('[Lua] init ' + scriptName + ' ' + Math.round((Sys.time() - __luaT0) * 1000) + 'ms');
 	}
 
 	/**
@@ -1893,16 +1896,19 @@ class FunkinLua {
 	 */
 	public function probeFunc(func:String):Bool {
 		if (lua == null) return false;
+		// 正负都缓存：之前只缓存 true，导致「脚本没实现该回调」时每条事件都要重新
+		// getglobal + type + pop 一次。进歌时 onEventPushed 会对 30+ 脚本 × 上千条事件
+		// 反复探测，实测 1757 条事件要 1.7s。缓存 false 后只剩每个脚本首次一次查找。
 		if (implementedFuncs != null) {
-			var cached:Bool = implementedFuncs.get(func);
-			if (cached) return true;
+			var cached:Null<Bool> = implementedFuncs.get(func);
+			if (cached != null) return cached;
 		}
 		Lua.getglobal(lua, func);
 		var type:Int = Lua.type(lua, -1);
 		Lua.pop(lua, 1);
 		var exists:Bool = (type == Lua.LUA_TFUNCTION);
-		if (exists && implementedFuncs == null) implementedFuncs = new Map<String, Bool>();
-		if (exists) implementedFuncs.set(func, true);
+		if (implementedFuncs == null) implementedFuncs = new Map<String, Bool>();
+		implementedFuncs.set(func, exists);
 		return exists;
 	}
 

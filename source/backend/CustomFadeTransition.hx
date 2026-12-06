@@ -48,6 +48,9 @@ class CustomFadeTransition extends FlxSubState {
 	public static var forceReloadText:String = null;
 	public static var forceReloadColor:Int = -1; // <0 表示不覆盖
 
+	// 一次性覆盖下一次过场右下角文案（LoadingState → PlayState 用 "Get Ready!"）。
+	public static var forceEventText:String = null;
+
 	// 当前 BA 转场正在使用的 graphic（转场图 + 黑色遮罩），供 Shift+F5 全清时保护，避免定格画面绿屏。
 	public static var protectedGraphics:Array<flixel.graphics.FlxGraphic> = [];
 
@@ -99,6 +102,10 @@ class CustomFadeTransition extends FlxSubState {
 		// forceStyle 一次性读取后立刻清空，避免影响后续正常转场
 		var forced:String = forceStyle;
 		forceStyle = null;
+
+		// 右下角文案同样一次性消费
+		var forcedEvent:String = forceEventText;
+		forceEventText = null;
 
 		// 兼容性检查：确保风格是有效的值（含强制风格）
 		var validStyles:Array<String> = ['None', 'V-Slice', 'NovaFlare Move', 'NovaFlare Alpha', 'Blue Archive', 'BA_Schale_Glow'];
@@ -489,6 +496,7 @@ class CustomFadeTransition extends FlxSubState {
             // Shift+F5 全清时可覆盖 reload 文案与偏红字体色
             var loadingText:String = isTransIn ? 'Done!' : (isReloadingTransition ? 'Reloading...' : 'Loading...');
             var eventColor:Int = FlxColor.WHITE;
+            if (forcedEvent != null && forcedEvent.length > 0) { loadingText = forcedEvent; }
             if (forceReloadText != null && !isTransIn) { loadingText = forceReloadText; }
             if (forceReloadColor >= 0) { eventColor = forceReloadColor; }
             // 一次性消费，避免影响后续正常转场
@@ -529,8 +537,8 @@ class CustomFadeTransition extends FlxSubState {
                 }
             } else {
                 FlxG.sound.play(Paths.sound('BA/UI_Login'));
-                // 修改文本为Done!
-                EventText.text = 'Done!';
+                // 入口过场用一次性文案覆盖（LoadingState → PlayState 为 Get Ready!），否则沿用 Done!
+                EventText.text = loadingText;
                 EventText.alpha = 1;
                 // 设置文本淡出动画（比图片稍早一点完成）
                 FlxTween.tween(EventText, {alpha: 0}, duration * 0.7, {ease: FlxEase.linear});

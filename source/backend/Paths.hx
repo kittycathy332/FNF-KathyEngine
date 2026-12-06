@@ -232,7 +232,8 @@ class Paths
 
 	public static function freeGraphicsFromMemory()
 	{
-		var protectedGfx:Array<FlxGraphic> = [];
+		// 用 Map 做 O(1) 保护集合；之前是 Array.contains，资源多时 O(n²)。
+		var protectedGfx:Map<FlxGraphic, Bool> = new Map();
 		function checkForGraphics(spr:Dynamic)
 		{
 			try
@@ -255,7 +256,7 @@ class Paths
 				var gfx:FlxGraphic = Reflect.getProperty(spr, 'graphic');
 				if(gfx != null)
 				{
-					protectedGfx.push(gfx);
+					protectedGfx.set(gfx, true);
 					//trace('gfx added to the list successfully!');
 				}
 			}
@@ -269,26 +270,32 @@ class Paths
 			for (member in FlxG.state.subState.members)
 				checkForGraphics(member);
 
+		// 关键：不能一边遍历 currentTrackedAssets.keys() 一边 remove(key)。
+		// Haxe cpp 的 Map 在迭代中删除是未定义行为，资源多的模组会卡死/漏删。
+		// 先收集待删 key，遍历结束后再统一销毁。
+		var toRemove:Array<String> = [];
 		for (key in currentTrackedAssets.keys())
 		{
-			// if it is not currently contained within the used local assets
-			if (!dumpExclusions.contains(key))
-			{
-				var graphic:FlxGraphic = currentTrackedAssets.get(key);
-				if(!protectedGfx.contains(graphic))
-				{
-					destroyGraphic(graphic); // get rid of the graphic
-					currentTrackedAssets.remove(key); // and remove the key from local cache map
-					//trace('deleted $key');
-				}
-			}
+			if (dumpExclusions.contains(key)) continue;
+			var graphic:FlxGraphic = currentTrackedAssets.get(key);
+			if (graphic != null && !protectedGfx.exists(graphic))
+				toRemove.push(key);
+		}
+
+		for (key in toRemove)
+		{
+			var graphic:FlxGraphic = currentTrackedAssets.get(key);
+			if (graphic != null)
+				destroyGraphic(graphic);
+			currentTrackedAssets.remove(key);
 		}
 	}
 
 	inline static function destroyGraphic(graphic:FlxGraphic)
 	{
+		if (graphic == null) return;
 		// free some gpu memory
-		if (graphic != null && graphic.bitmap != null && graphic.bitmap.__texture != null)
+		if (graphic.bitmap != null && graphic.bitmap.__texture != null)
 			graphic.bitmap.__texture.dispose();
 		FlxG.bitmap.remove(graphic);
 	}
@@ -667,46 +674,81 @@ inline static public function inst(song:String, ?specialInst:String = null, ?mod
 	 */
 	public static function loadSongAudioStream(song:String, fileBase:String, ?modDir:String = ''):Sound
 	{
+		var t0:Float = haxe.Timer.stamp();
+
 		#if (lime && lime_vorbis && !html5)
 		var path:String = getSongAudioPath(song, fileBase, modDir);
 		if (path != null && path.length > 4 && path.toLowerCase().endsWith('.ogg'))
 		{
 			var cached = _streamSounds.get(path);
-			if (cached != null) return cached.sound;
+			if (cached != null)
+			{
+				trace('[AUDIO] stream cache $fileBase (' + elapsedMs(t0) + 'ms)');
+				return cached.sound;
+			}
 
+			var exists:Bool = true;
+			#if sys
+			exists = FileSystem.exists(path);
+			#end
+
+			// APK 内的 base-game 资源不是真实文件，VorbisFile 无法 fopen，只能回退整首解码。
+			// 只提示一次，避免每首歌刷屏。
+			if (!exists && !_streamFsWarned && OpenFlAssets.exists(path, SOUND))
+			{
+				_streamFsWarned = true;
+				trace('[AUDIO] stream unavailable (asset packed): ' + path);
+			}
+
+			var reason:String = '';
 			try
 			{
 				var vorbis = VorbisFile.fromFile(path);
-				if (vorbis != null)
+				if (vorbis == null)
+				{
+					reason = 'open_failed';
+				}
+				else
 				{
 					var buffer:AudioBuffer = AudioBuffer.fromVorbisFile(vorbis);
-					if (buffer != null)
+					if (buffer == null)
+					{
+						reason = 'buffer_failed';
+					}
+					else
 					{
 						var sound:Sound = Sound.fromAudioBuffer(buffer);
 						// length 由 pcmTotal 推算；为 0 说明文件头/流不可用，不能拿来播
 						if (sound != null && sound.length > 0)
 						{
 							_streamSounds.set(path, {sound: sound, vorbis: vorbis});
-							if (!_streamLogDone)
-							{
-								_streamLogDone = true;
-								trace('[AUDIO] Freeplay preview streaming enabled: $path (length=${sound.length}ms)');
-							}
+							if (exists)
+								trace('[AUDIO] stream ok $fileBase ' + elapsedMs(t0) + 'ms len=' + sound.length);
 							return sound;
 						}
+						reason = (sound == null) ? 'sound_null' : 'zero_length';
 						if (sound != null) sound.close();
 					}
-					// 走到这里说明流式链路没建成，先释放句柄再回退
 					vorbis.clear();
 				}
 			}
 			catch (e:Dynamic)
 			{
-				trace('[AUDIO] streaming load failed for $path: $e');
+				reason = 'exception:' + e;
 			}
+
+			// 只有文件确实存在才报回退，避免把「候选不存在」也刷进日志
+			if (exists)
+				trace('[AUDIO] stream fallback $fileBase reason=$reason ' + elapsedMs(t0) + 'ms');
 		}
 		#end
+
 		return loadSongAudio(song, fileBase, modDir);
+	}
+
+	static inline function elapsedMs(since:Float):Int
+	{
+		return Math.round((haxe.Timer.stamp() - since) * 1000);
 	}
 
 	/** 反查某个 Sound 是否来自流式加载，返回其文件路径；不是流式则返回 null。 */
@@ -1177,7 +1219,7 @@ inline static public function inst(song:String, ?specialInst:String = null, ?mod
 	// 这些 Sound 不在 currentTrackedSounds 里（不参与整文件解码缓存 / LRU 淘汰），
 	// 必须由 releaseStreamSound() 显式 close() + clear()，否则 Vorbis 文件句柄会一直占着。
 	static var _streamSounds:Map<String, {sound:Sound, vorbis:Dynamic}> = [];
-	static var _streamLogDone:Bool = false;
+	static var _streamFsWarned:Bool = false;
 
 	// 音频解码 LRU（2026-11-20）：Sound.fromFile 会把整首 OGG 解码成 PCM 常驻，
 	// 一首 3min 立体声约 30MB。旧实现只增不减，长时间游玩/浏览后音频缓存单调膨胀，
@@ -1313,7 +1355,9 @@ inline static public function inst(song:String, ?specialInst:String = null, ?mod
 		return #if android StorageUtil.getExternalStorageDirectory() + #else Sys.getCwd() + #end 'mods/' + key;
 
 	#if sys
-	// mod 路径解析用的目录列举缓存（Android 上 readDirectory 是固定开销，故仅移动端常驻缓存）
+	// mod 路径解析用的目录列举缓存。
+	// 之前只在 mobile 启用；桌面端进歌时会对 116 个 mod × 多个候选反复 readDirectory，
+	// 实测能把 generateSong 拖到 1.8s。桌面同样缓存，切模组/编辑器新建文件时由 clearModPathCache 清空。
 	static var _dirCache:Map<String, Array<String>> = new Map();
 	static var _dirMutex:sys.thread.Mutex = new sys.thread.Mutex();
 	// 歌曲音频「规范化路径 -> 磁盘真实路径」映射；切模组时随 clearModPathCache 一起清
@@ -1332,7 +1376,7 @@ inline static public function inst(song:String, ?specialInst:String = null, ?mod
 
 	static function listDirectory(dir:String):Array<String>
 	{
-		#if mobile
+		#if sys
 		_dirMutex.acquire();
 		var entries:Array<String> = _dirCache.get(dir);
 		_dirMutex.release();
@@ -1351,7 +1395,7 @@ inline static public function inst(song:String, ?specialInst:String = null, ?mod
 			return null;
 		}
 
-		#if mobile
+		#if sys
 		_dirMutex.acquire();
 		_dirCache.set(dir, entries);
 		_dirMutex.release();

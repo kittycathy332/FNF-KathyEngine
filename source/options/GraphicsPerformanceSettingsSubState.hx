@@ -274,6 +274,20 @@ class GraphicsPerformanceSettingsSubState extends BaseOptionsMenu
 			option.displayFormat = '%v';
 			addOption(option);
 
+			// 脚本资源扫描预加载：把 Lua/HScript 里的字面量资源提前交给加载线程
+			option = new Option(Language.get('script_asset_preload'),
+				Language.get('script_asset_preload_desc'),
+				'scriptAssetPreload',
+				BOOL);
+			addOption(option);
+
+			// 纹理预上传：切换 PlayState 前在主线程分帧上传 GPU 纹理，减少进游戏黑屏
+			option = new Option(Language.get('preload_textures'),
+				Language.get('preload_textures_desc'),
+				'preloadTextures',
+				BOOL);
+			addOption(option);
+
 			#if android
 			// Android CPU 调度：默认只提优先级，避免无谓发热；大核绑定作为可选项
 			option = new Option(Language.get('cpu_schedule_mode'),

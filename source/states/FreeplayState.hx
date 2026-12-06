@@ -227,12 +227,16 @@ class FreeplayState extends MusicBeatState
 		@:privateAccess
 		if (PlayState._lastLoadedModDirectory != Mods.currentModDirectory)
 		{
+			var __fgT0:Float = Sys.time();
 			Paths.freeGraphicsFromMemory();
+			trace('[Freeplay] freeGraphicsFromMemory: ' + Math.round((Sys.time() - __fgT0) * 1000) + 'ms');
 		}
 		#if desktop
 		FlxG.mouse.visible = false;
 		#end
+		var __prepT0:Float = Sys.time();
 		LoadingState.prepareToSong();
+		trace('[Freeplay] prepareToSong: ' + Math.round((Sys.time() - __prepT0) * 1000) + 'ms');
 		LoadingState.loadAndSwitchState(new PlayState());
 		if (!ClientPrefs.data.loadingScreen) FlxG.sound.music.stop();
 		stopMusicPlay = true;
@@ -2112,6 +2116,7 @@ class FreeplayState extends MusicBeatState
 				var songLowercase:String = songs[curSelected].songName.toLowerCase();
 				var poop:String = Highscore.formatSong(songLowercase, curDifficulty);
 				var songData:SwagSong = null;
+				var __chartT0:Float = haxe.Timer.stamp();
 				try
 				{
 					songData = getCachedSongData(songs[curSelected].folder, poop, songLowercase);
@@ -2141,6 +2146,8 @@ class FreeplayState extends MusicBeatState
 					super.update(elapsed);
 					return;
 				}
+
+				trace('[FREEPLAY] chart parse: ' + Math.round((haxe.Timer.stamp() - __chartT0) * 1000) + 'ms');
 
 				if (songData == null) {
 					// 显示错误信息（两行：主错误 + 实际尝试过的文件名）

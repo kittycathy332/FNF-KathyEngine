@@ -1211,6 +1211,7 @@ isReplaying = false;
 		// Leather Engine API 兼容：设置非 off 时启用 LE API 运行时，并支持与 Psych API 共存——
 		// auto 模式下按脚本内容自动分流（LE API 脚本走 LeatherLuaScript，Psych API 脚本走 FunkinLua，
 		// 同一模组可两种脚本并存）；official/lts 强制全部走 LE；off 则全部按 Psych API。
+		var __scriptT0:Float = Sys.time();
 		var leatherScriptActive:Bool = psychlua.leather.LeatherScriptRouter.isActive(SONG.format);
 		var leatherApiVer:String = psychlua.leather.LeatherScriptRouter.resolveVersion(SONG.format);
 		for (folder in Mods.directoriesWithFile(Paths.getSharedPath(), 'scripts/'))
@@ -1292,6 +1293,8 @@ isReplaying = false;
 		if(gf != null) startCharacterScripts(gf.curCharacter);
 		startCharacterScripts(dad.curCharacter);
 		startCharacterScripts(boyfriend.curCharacter);
+
+		trace('[PlayState.create] 脚本初始化(scripts+stage+character): ${Math.round((Sys.time() - __scriptT0) * 1000)}ms');
 		#end
 
 		uiGroup = new FlxSpriteGroup();
@@ -1448,8 +1451,10 @@ isReplaying = false;
 
 		// Extra Keys：多键收缩系数改由 applyMania 内统一计算（此处调用时 applyMania 尚未执行、
 		// totalColumns 仍为默认 4，条件恒假；且 applyMania 每次都会重置 strumScale=1，必须在其重置后重算）
+		var __genT0:Float = Sys.time();
 		generateSong();
-		trace('[PlayState.create] generateSong: ${Math.round((Sys.time() - __t0) * 1000)}ms');
+		trace('[PlayState.create] generateSong 本身: ${Math.round((Sys.time() - __genT0) * 1000)}ms');
+		trace('[PlayState.create] generateSong 累计: ${Math.round((Sys.time() - __t0) * 1000)}ms');
 
 		// 根据 holdNoteBehind 设置调整图层顺序
 		if (ClientPrefs.data.holdNoteBehind) {
@@ -1885,7 +1890,9 @@ isReplaying = false;
 		resetRPC();
 
 		stagesFunc(function(stage:BaseStage) stage.createPost());
+		var __postT0:Float = Sys.time();
 		callOnScripts('onCreatePost');
+		trace('[PlayState.create] onCreatePost 广播: ' + Math.round((Sys.time() - __postT0) * 1000) + 'ms');
 		
 		var splash:NoteSplash = new NoteSplash();
 		grpNoteSplashes.add(splash);
@@ -2001,6 +2008,7 @@ isReplaying = false;
 	}
 
 	public function addCharacterToList(newCharacter:String, type:Int) {
+		var __addCharT0:Float = Sys.time();
 		switch(type) {
 			case 0:
 				if(!boyfriendMap.exists(newCharacter)) {
@@ -2033,6 +2041,9 @@ isReplaying = false;
 					startCharacterScripts(newGf.curCharacter);
 				}
 		}
+		var __addCharMs:Int = Math.round((Sys.time() - __addCharT0) * 1000);
+		if (__addCharMs >= 5)
+			trace('[Character] preload ' + newCharacter + ' type=' + type + ' ' + __addCharMs + 'ms');
 	}
 
 	function startCharacterScripts(name:String)
@@ -3076,6 +3087,7 @@ tempScore += '${lblScore}: ${songScore}';
 			return false;
 		}
 
+		var __detectT0:Float = Sys.time();
 		var audioModDir:String = PlayState._lastLoadedModDirectory;
 		if (PlayState._songAudioModCache != null && PlayState._songAudioModCache.exists(songData.song))
 		{
@@ -3102,7 +3114,10 @@ tempScore += '${lblScore}: ${songScore}';
 			PlayState._songAudioModCache.set(songData.song, audioModDir);
 		}
 
+		trace('[PlayState.create] audioModDetect: ' + Math.round((Sys.time() - __detectT0) * 1000) + 'ms -> ' + audioModDir);
+
 		Mods.currentModDirectory = audioModDir;
+		trace('[AUDIO] setting streamSongAudio=' + ClientPrefs.data.streamSongAudio);
 		try
 		{
 			if (songData.needsVoices)
@@ -3255,11 +3270,17 @@ tempScore += '${lblScore}: ${songScore}';
 			generateSongLegacy(sectionsData, daBpm, oldNote, ghostNotesCaught);
 		}
 	
+		var __eventsT0:Float = Sys.time();
+		var __eventCount:Int = 0;
 		if (songData.events != null) //Event Notes（防御：psych_v1 谱面可能无 events 字段，避免 Null Object Reference 崩溃）
 			for (event in songData.events)
 				if (event != null && event[1] != null)
 					for (i in 0...event[1].length)
+					{
 						makeEvent(event, i);
+						__eventCount++;
+					}
+		trace('[PlayState.create] events=' + __eventCount + ' ' + Math.round((Sys.time() - __eventsT0) * 1000) + 'ms');
 
 		if (useOptimizedLoading) {
 			// 优化模式：保持原来的顺序，不排序
@@ -3714,6 +3735,10 @@ tempScore += '${lblScore}: ${songScore}';
 		trace('["${SONG.song.toUpperCase()}" CHART INFO]: Ghost Notes Cleared: $ghostNotesCaught');
 	}
 	private function generateSongOptimized(sectionsData:Array<SwagSection>, daBpm:Float, oldNote:Note, ghostNotesCaught:Int):Void {
+		var __optT0:Float = Sys.time();
+		var __mainCount:Int = 0;
+		var __susCount:Int = 0;
+
 		unspawnNotesPreloaded = [];
 		spawnedNotes = [];
 		activeSustainNotes = [];
@@ -3793,6 +3818,7 @@ tempScore += '${lblScore}: ${songScore}';
 				};
 				
 				unspawnNotesPreloaded.push(mainNoteData);
+				__mainCount++;
 				previousNoteIndex = mainNoteIndex;
 				
 				// 收集音符类型
@@ -3842,6 +3868,7 @@ tempScore += '${lblScore}: ${songScore}';
 						};
 						
 						unspawnNotesPreloaded.push(susNoteData);
+						__susCount++;
 						previousNoteIndex = unspawnNotesPreloaded.length - 1;
 					}
 
@@ -3862,6 +3889,8 @@ tempScore += '${lblScore}: ${songScore}';
 				}
 			}
 		}
+		trace('[OptimizedNoteLoading] preloaded main=' + __mainCount + ' sustain=' + __susCount
+			+ ' in ' + Math.round((Sys.time() - __optT0) * 1000) + 'ms');
 	}
 
 	public static function sortByTime(Obj1:Dynamic, Obj2:Dynamic):Int
@@ -9765,6 +9794,7 @@ tempScore += '${lblScore}: ${songScore}';
 
 	public function initHScript(file:String)
 	{
+		var __hsT0:Float = Sys.time();
 		var newScript:HScript = null;
 		try
 		{
@@ -9781,6 +9811,9 @@ tempScore += '${lblScore}: ${songScore}';
 			if(newScript != null)
 				newScript.destroy();
 		}
+		var __hsMs:Int = Math.round((Sys.time() - __hsT0) * 1000);
+		if (__hsMs >= 5)
+			trace('[HScript] init $file ${__hsMs}ms');
 	}
 	#end
 
@@ -9859,7 +9892,14 @@ tempScore += '${lblScore}: ${songScore}';
 			if(!script.probeFunc(funcToCall))
 				continue;
 
+			var __cbT0:Float = (funcToCall == 'onCreatePost') ? Sys.time() : 0;
 			var myValue:Dynamic = script.call(funcToCall, args);
+			if (funcToCall == 'onCreatePost')
+			{
+				var __cbMs:Int = Math.round((Sys.time() - __cbT0) * 1000);
+				if (__cbMs >= 30)
+					trace('[Script] onCreatePost ' + script.scriptName + ' ' + __cbMs + 'ms');
+			}
 			if((myValue == LuaUtils.Function_StopLua || myValue == LuaUtils.Function_StopAll) && !excludeValues.contains(myValue) && !ignoreStops)
 			{
 				returnVal = myValue;
@@ -9897,7 +9937,14 @@ tempScore += '${lblScore}: ${songScore}';
 			if(script == null || !script.exists(funcToCall) || exclusions.contains(script.origin))
 				continue;
 
+			var __hcbT0:Float = (funcToCall == 'onCreatePost') ? Sys.time() : 0;
 			var callValue = script.call(funcToCall, args);
+			if (funcToCall == 'onCreatePost')
+			{
+				var __hcbMs:Int = Math.round((Sys.time() - __hcbT0) * 1000);
+				if (__hcbMs >= 30)
+					trace('[Script] onCreatePost HScript ' + script.origin + ' ' + __hcbMs + 'ms');
+			}
 			if(callValue != null)
 			{
 				var myValue:Dynamic = callValue.returnValue;

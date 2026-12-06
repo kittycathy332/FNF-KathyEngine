@@ -32,9 +32,25 @@ class LoadingState extends MusicBeatState
 	public static var loaded:Int = 0;
 	public static var loadMax:Int = 0;
 
+	// 进歌加载耗时诊断：从 prepareToSong 开始计时，完成时打一条总耗时
+	static var _loadStartMs:Float = 0;
+	static var _loadCompleteLogged:Bool = false;
+
 	static var originalBitmapKeys:Map<String, String> = [];
 	static var requestedBitmaps:Map<String, BitmapData> = [];
 	static var mutex:Mutex;
+	// 保护 imagesToPrepare：prepare() / preloadCharacter() 可能被多个加载线程调用
+	static var prepareMutex:Mutex = new Mutex();
+	// 串行化 Sound.fromFile：并发解码同一/不同音频在部分设备上会触发 native 异常（hxSehException）
+	static var soundMutex:Mutex = new Mutex();
+	// 脚本扫描结果先存独立列表，等所有加载线程结束后由 startThreads 合并，避免并发写 imagesToPrepare
+	static var _scannedImages:Array<String> = [];
+	static var _scannedChars:Array<String> = [];
+	static var _scannedSounds:Array<String> = [];
+	static var _scannedMusic:Array<String> = [];
+	// 脚本正文缓存：首次进歌读盘后缓存，后续歌曲不再重复 readDirectory/File.getContent。
+	// 脚本在运行期不会变，缓存到进程结束即可；这样“所有 mod 的全局 scripts”也能兼容而不反复付 I/O 成本。
+	static var _scriptContentCache:Map<String, String> = new Map();
 	static var threadPool:FixedThreadPool = null;
 
 	function new(target:FlxState, stopMusic:Bool)
@@ -247,6 +263,14 @@ class LoadingState extends MusicBeatState
 				dots = '...';
 		}
 		loadingText.text = LanguageBasic.getPhrase('now_loading', 'Now Loading{1}', [dots]);
+		if (_textureUploadStatus != null && _textureUploadStatus.length > 0)
+		{
+			loadingText.text = _textureUploadStatus;
+			// 上传状态比 "Now Loading..." 长，400px 宽 + 32px 字号会折行
+			loadingText.wordWrap = false;
+		}
+		else
+			loadingText.wordWrap = true;
 
 		if (!spawnedPessy)
 		{
@@ -329,7 +353,8 @@ class LoadingState extends MusicBeatState
 		if (stopMusic && FlxG.sound.music != null)
 			FlxG.sound.music.stop();
 
-		FlxG.camera.visible = false;
+		// 不要在这里隐藏相机：PlayState.create() 是同步阻塞的，期间没有新帧渲染，
+		// 保留上一帧（加载界面 / Blue Archive 过场）比强制黑屏观感好得多。
 		MusicBeatState.switchState(target);
 		transitioning = true;
 		finishedLoading = true;
@@ -342,7 +367,14 @@ class LoadingState extends MusicBeatState
 		initialThreadCompleted = true;
 		isIntrusive = false;
 
-		FlxTransitionableState.skipNextTransIn = true;
+		// 有可视化过场（Blue Archive / V-Slice 等）时不要跳过，让它在 PlayState.create() 阻塞期间留在画面上；
+		// 只有 None 才跳过，避免多等 0.5s。
+		var fadeStyle:String = ClientPrefs.data.customFadeStyle;
+		var skipTransition:Bool = (fadeStyle == null || fadeStyle.length == 0 || fadeStyle == 'None');
+		FlxTransitionableState.skipNextTransIn = skipTransition;
+		// 这一次进游戏的过场右下角不用单调的 Loading / Done
+		if (!skipTransition)
+			backend.CustomFadeTransition.forceEventText = 'Get Ready!';
 		if (threadPool != null)
 			threadPool.shutdown(); // kill all workers safely
 		threadPool = null;
@@ -395,13 +427,71 @@ class LoadingState extends MusicBeatState
 			try
 			{
 				// FlxGraphic 已由上方 cacheBitmap 注册，image() 命中缓存，不会重复解码
+				var __atlasT0:Float = haxe.Timer.stamp();
 				Paths.getSparrowAtlas(key);
+				var __atlasMs:Int = Math.round((haxe.Timer.stamp() - __atlasT0) * 1000);
+				if (__atlasMs >= 50)
+					trace('[Loading] atlas slow: $key ${__atlasMs}ms');
 			}
 			catch (e:Dynamic) {}
 		}
 
 		// trace('we checked if loaded');
-		return (loaded >= loadMax && initialThreadCompleted && atlasQueueIdx >= atlasQueue.length && !requestedBitmaps.keys().hasNext());
+		var done:Bool = (loaded >= loadMax && initialThreadCompleted && atlasQueueIdx >= atlasQueue.length && !requestedBitmaps.keys().hasNext());
+		if (done && !_loadCompleteLogged && _loadStartMs > 0)
+		{
+			_loadCompleteLogged = true;
+			trace('[Loading] complete=' + Math.round((haxe.Timer.stamp() - _loadStartMs) * 1000) + 'ms images=' + imagesToPrepare.length);
+		}
+
+		// 纹理预上传：PlayState 里第一次创建精灵时的 GL 上传是首歌黑屏的主因之一。
+		// 加载完成后、切换前在主线程分帧上传，让加载条保持可见；设置可关闭。
+		if (done && ClientPrefs.data.preloadTextures && !_textureUploadComplete)
+		{
+			if (!_textureQueueBuilt)
+			{
+				_textureQueueBuilt = true;
+				var ctx0 = FlxG.stage.context3D;
+				if (ctx0 != null)
+				{
+					for (key in Paths.currentTrackedAssets.keys())
+					{
+						var g = Paths.currentTrackedAssets.get(key);
+						if (g != null && g.bitmap != null)
+							_textureQueue.push(g);
+					}
+				}
+				_textureIdx = 0;
+				trace('[Loading] texture upload queue=' + _textureQueue.length + (ctx0 == null ? ' (no Context3D)' : ''));
+			}
+
+			if (_textureQueue.length > 0 && _textureIdx < _textureQueue.length)
+			{
+				var ctx = FlxG.stage.context3D;
+				if (ctx != null)
+				{
+					// 每帧一个：超大纹理上传本身仍会阻塞该帧，但不会在 PlayState 里黑屏
+					var g:flixel.graphics.FlxGraphic = _textureQueue[_textureIdx++];
+					try
+					{
+						g.bitmap.getTexture(ctx);
+					}
+					catch (e:Dynamic)
+					{
+						trace('[Loading] texture upload failed: $e');
+					}
+				}
+				else
+					_textureIdx = _textureQueue.length;
+				_textureUploadStatus = LanguageBasic.getPhrase('uploading_textures', 'Uploading textures') + ' ' + _textureIdx + '/' + _textureQueue.length;
+				return false;
+			}
+			_textureUploadComplete = true;
+			_textureUploadStatus = '';
+			trace('[Loading] texture upload done: ' + _textureQueue.length + ' textures');
+		}
+
+		return done;
 	}
 
 	public static function loadNextDirectory()
@@ -458,15 +548,367 @@ class LoadingState extends MusicBeatState
 	static var atlasQueueIdx:Int = 0;
 	static var _atlasQueueBuilt:Bool = false;
 
+	// 纹理预上传（GPU）阶段：加载完成、切到 PlayState 之前分帧上传
+	static var _textureQueue:Array<flixel.graphics.FlxGraphic> = [];
+	static var _textureIdx:Int = 0;
+	static var _textureQueueBuilt:Bool = false;
+	static var _textureUploadComplete:Bool = false;
+	static var _textureUploadStatus:String = '';
+
+	static function dedupeStrings(arr:Array<String>):Array<String>
+	{
+		if (arr == null) return [];
+		var seen:Map<String, Bool> = new Map();
+		var out:Array<String> = [];
+		for (s in arr)
+			if (s != null && !seen.exists(s))
+			{
+				seen.set(s, true);
+				out.push(s);
+			}
+		return out;
+	}
+
 	public static function prepare(images:Array<String> = null, sounds:Array<String> = null, music:Array<String> = null)
 	{
+		prepareMutex.acquire();
 		if (images != null)
 			imagesToPrepare = imagesToPrepare.concat(images);
 		if (sounds != null)
 			soundsToPrepare = soundsToPrepare.concat(sounds);
 		if (music != null)
 			musicToPrepare = musicToPrepare.concat(music);
+		prepareMutex.release();
 	}
+
+	#if sys
+	// 脚本资源扫描：第三方 Lua/HScript 常在 onCreate/onCreatePost/顶层直接 Paths.image()、
+	// makeLuaSprite()、addCharacterToList()，这些同步解码会让 PlayState.create 黑屏数秒。
+	// 这里在 prepareToSong 阶段把脚本里能静态识别的资源提前塞进加载队列，由加载线程并行解码。
+	static var _scriptImagePatterns:Array<EReg> = [
+		~/Paths\.image\s*\(\s*['"]([^'"]+)['"]/,
+		~/precacheImage\s*\(\s*['"]([^'"]+)['"]/,
+		~/makeAnimatedLuaSprite\s*\(\s*[^,]+,\s*['"]([^'"]+)['"]/,
+		~/makeLuaSprite\s*\(\s*[^,]+,\s*['"]([^'"]+)['"]/,
+		~/Paths\.getSparrowAtlas\s*\(\s*['"]([^'"]+)['"]/,
+		~/Paths\.getPackerAtlas\s*\(\s*['"]([^'"]+)['"]/,
+		~/Paths\.getAsepriteAtlas\s*\(\s*['"]([^'"]+)['"]/,
+		// 部分 HScript 直接 loadGraphic('images/...')，不走 Paths.image
+		~/\.loadGraphic\s*\(\s*['"]([^'"]+)['"]/,
+	];
+	static var _scriptCharPattern:EReg = ~/addCharacterToList\s*\(\s*['"]([^'"}\n]+)['"]/;
+	static var _scriptChangeCharPattern:EReg = ~/Change Character['"]\s*,\s*[^,]+,\s*['"]([^'"}\n]+)['"]/;
+	// 部分 mod 用 createInstance(..., 'objects.Character', {x, y, 'char'}) 或 new Character(x,y,'char') 动态创建角色
+	static var _scriptCreateCharPattern:EReg = ~/createInstance\s*\(\s*['"][^'"]+['"]\s*,\s*['"]objects\.Character['"]\s*,\s*\{[^}\n]*['"]([^'"}\n]+)['"]/;
+	static var _scriptNewCharPattern:EReg = ~/new\s+Character\s*\(\s*[^,]+,\s*[^,]+,\s*['"]([^'"}\n]+)['"]/;
+	static var _scriptSoundPattern:EReg = ~/precacheSound\s*\(\s*['"]([^'"]+)['"]/;
+	static var _scriptMusicPattern:EReg = ~/precacheMusic\s*\(\s*['"]([^'"]+)['"]/;
+
+	/** 扫描本局会加载的 Lua/HScript，把字面量资源加入预加载队列。 */
+	static function scanScriptAssets(song:SwagSong, folder:String):Void
+	{
+		if (song == null) return;
+
+		var __scanStart:Float = haxe.Timer.stamp();
+		// 硬预算：脚本扫描绝不能把 Freeplay → LoadingState 的切换卡死。
+		// 超时后放弃剩余扫描，没扫到的资源仍由 PlayState 按原逻辑加载。
+		var __budget:Float = 5.0;
+		function timedOut():Bool return haxe.Timer.stamp() - __scanStart > __budget;
+
+		trace('[ScriptScan] start: $folder');
+		var images:Map<String, Bool> = new Map();
+		var chars:Map<String, Bool> = new Map();
+		var sounds:Map<String, Bool> = new Map();
+		var music:Map<String, Bool> = new Map();
+		var events:Map<String, Bool> = new Map();
+
+		function addImage(raw:String):Void
+		{
+			if (raw == null) return;
+			var key:String = raw.trim();
+			if (key.length == 0 || key.contains('$') || key.contains('..')) return;
+			if (key.startsWith('images/')) key = key.substr('images/'.length);
+			if (key.toLowerCase().endsWith('.png')) key = key.substr(0, key.length - 4);
+			// 动态拼接（'stage/erpin3/' + image）会截到目录前缀，跳过避免无意义预加载
+			if (key.length == 0 || key.endsWith('/') || images.exists(key)) return;
+			images.set(key, true);
+			_scannedImages.push(key);
+		}
+
+		function addChar(raw:String):Void
+		{
+			if (raw == null) return;
+			var name:String = raw.trim();
+			if (name.length == 0 || name.length > 64 || name.contains('$')) return;
+			// 正则跨行/跨括号误捕获会产生 "}) addInstance(" 这类非法名字，直接拒绝，避免拼出坏路径
+			for (bad in ['\n', '\r', '{', '}', '(', ')', '/', '\\', ':', '..'])
+				if (name.contains(bad)) return;
+			if (!chars.exists(name))
+			{
+				chars.set(name, true);
+				_scannedChars.push(name);
+			}
+		}
+
+		function normalizeSoundKey(raw:String, prefix:String):String
+		{
+			if (raw == null) return null;
+			var name:String = raw.trim();
+			if (name.length == 0 || name.contains('$')) return null;
+			if (name.startsWith(prefix)) name = name.substr(prefix.length);
+			var lower:String = name.toLowerCase();
+			for (ext in ['.ogg', '.mp3', '.wav'])
+				if (lower.endsWith(ext))
+				{
+					name = name.substr(0, name.length - ext.length);
+					break;
+				}
+			return name.length == 0 ? null : name;
+		}
+
+		function addSound(raw:String):Void
+		{
+			var name:String = normalizeSoundKey(raw, 'sounds/');
+			if (name == null || sounds.exists(name)) return;
+			sounds.set(name, true);
+			_scannedSounds.push(name);
+		}
+
+		function addMusic(raw:String):Void
+		{
+			var name:String = normalizeSoundKey(raw, 'music/');
+			if (name == null || music.exists(name)) return;
+			music.set(name, true);
+			_scannedMusic.push(name);
+		}
+
+		// Haxe 的 EReg.match() 即使带 g 标志也不会推进匹配位置，
+		// while (re.match(text)) 会反复命中第一处，等于死循环（hud.lua 因此卡到 5s 预算）。
+		// 这里用 matchSub + matchedPos 手动推进。
+		function eachMatch(re:EReg, text:String, cb:String->Void):Void
+		{
+			var pos:Int = 0;
+			var total:Int = text.length;
+			while (pos <= total)
+			{
+				if (!re.matchSub(text, pos)) break;
+				var mp = re.matchedPos();
+				cb(re.matched(1));
+				var next:Int = mp.pos + mp.len;
+				if (next <= pos) next = pos + 1; // 防零长度匹配死循环
+				pos = next;
+				if (timedOut()) return;
+			}
+		}
+
+		function scanText(text:String):Void
+		{
+			if (text == null || text.length == 0 || timedOut()) return;
+			for (re in _scriptImagePatterns)
+				eachMatch(re, text, addImage);
+			eachMatch(_scriptCharPattern, text, addChar);
+			eachMatch(_scriptChangeCharPattern, text, addChar);
+			eachMatch(_scriptCreateCharPattern, text, addChar);
+			eachMatch(_scriptNewCharPattern, text, addChar);
+			eachMatch(_scriptSoundPattern, text, addSound);
+			eachMatch(_scriptMusicPattern, text, addMusic);
+		}
+
+		function scanFile(path:String):Void
+		{
+			if (path == null || timedOut()) return;
+			try
+			{
+				var __statMs:Int = 0;
+				var __readMs:Int = 0;
+				var content:String = _scriptContentCache.get(path);
+				if (content == null)
+				{
+					var __statT0:Float = haxe.Timer.stamp();
+					if (!FileSystem.exists(path) || FileSystem.isDirectory(path)) return;
+					// 跳过异常大的脚本，避免正则在大文件上长时间回溯
+					if (FileSystem.stat(path).size > 1024 * 1024) return;
+					__statMs = Math.round((haxe.Timer.stamp() - __statT0) * 1000);
+
+					var __readT0:Float = haxe.Timer.stamp();
+					content = File.getContent(path);
+					__readMs = Math.round((haxe.Timer.stamp() - __readT0) * 1000);
+					_scriptContentCache.set(path, content);
+				}
+
+				var __scanT0:Float = haxe.Timer.stamp();
+				scanText(content);
+				var __scanMs:Int = Math.round((haxe.Timer.stamp() - __scanT0) * 1000);
+				var __fileMs:Int = __statMs + __readMs + __scanMs;
+				if (__fileMs >= 50)
+					trace('[ScriptScan] slow file: $path total=${__fileMs}ms stat=${__statMs} read=${__readMs} scan=${__scanMs}');
+			}
+			catch (e:Dynamic) {}
+		}
+
+		// data/<song>/events.json 里的 Change Character 也要预加载：
+		// 很多模组把事件单独放 events.json，不在谱面 song.events 里（Pibby 的 noherofinn/finnanimstuff 就是）。
+		function scanEventsJson(path:String):Void
+		{
+			if (path == null || timedOut()) return;
+			try
+			{
+				var content:String = _scriptContentCache.get(path);
+				if (content == null)
+				{
+					if (!FileSystem.exists(path) || FileSystem.isDirectory(path)) return;
+					content = File.getContent(path);
+					_scriptContentCache.set(path, content);
+				}
+
+				var json:Dynamic = Json.parse(content);
+				if (json == null) return;
+				var songJson:Dynamic = Reflect.field(json, 'song');
+				var evs:Dynamic = songJson != null ? Reflect.field(songJson, 'events') : Reflect.field(json, 'events');
+				if (evs == null) return;
+				var arr:Array<Dynamic> = cast evs;
+				if (arr == null) return;
+
+				for (ev in arr)
+				{
+					if (ev == null || ev.length < 2) continue;
+					var subs:Array<Dynamic> = cast ev[1];
+					if (subs == null) continue;
+					for (sub in subs)
+					{
+						if (sub == null || sub[0] == null) continue;
+						var evName:String = Std.string(sub[0]);
+						if (evName.length > 0) events.set(evName, true);
+						if (evName == 'Change Character' && sub.length >= 3 && sub[2] != null)
+							addChar(Std.string(sub[2]));
+					}
+				}
+			}
+			catch (e:Dynamic) {}
+		}
+
+		// 先按当前 mod / global mods / mods 根解析（与 PlayState 的 startLuasNamed 一致），再回退 shared。
+		// 之前只用 getSharedPath() 会漏掉当前 mod 的 stages/characters/custom_events，舞台脚本因此扫不到。
+		function scanResolved(file:String):Void
+		{
+			#if MODS_ALLOWED
+			var resolved:String = Paths.modFolders(file);
+			if (resolved != null && FileSystem.exists(resolved))
+			{
+				scanFile(resolved);
+				return;
+			}
+			#end
+			scanFile(Paths.getSharedPath(file));
+		}
+
+		function scanDir(path:String, depth:Int):Void
+		{
+			if (path == null || timedOut()) return;
+			var entries:Array<String> = null;
+			try
+			{
+				if (FileSystem.exists(path) && FileSystem.isDirectory(path))
+					entries = FileSystem.readDirectory(path);
+			}
+			catch (e:Dynamic) {}
+			if (entries == null) return;
+
+			var base:String = path.endsWith('/') ? path : path + '/';
+			for (entry in entries)
+			{
+				var full:String = base + entry;
+				var lower:String = entry.toLowerCase();
+				if (lower == 'events.json')
+					scanEventsJson(full);
+				else if (lower.endsWith('.lua') || lower.endsWith('.hx'))
+					scanFile(full);
+				else if (depth > 0)
+					scanDir(full, depth - 1);
+			}
+		}
+
+		#if MODS_ALLOWED
+		// 1) scripts/：与 PlayState 的加载范围保持一致（week / global mods / mods 根目录 / 当前 mod）。
+		// 首次读盘后正文进 _scriptContentCache，后续歌曲不再重复付 I/O，因此可以放心覆盖所有来源。
+		for (dir in Mods.directoriesWithFile(Paths.getSharedPath(), 'scripts/'))
+			scanDir(dir, 0);
+		trace('[ScriptScan] scripts done: ' + Math.round((haxe.Timer.stamp() - __scanStart) * 1000) + 'ms');
+
+		// 2) 本曲 data/<folder>/：含 changeStage.hx、eventLua.lua、custom_events/、custom_notetypes/
+		for (dir in Mods.directoriesWithFile(Paths.getSharedPath(), 'data/$folder/'))
+			scanDir(dir, 2);
+		trace('[ScriptScan] data done: ' + Math.round((haxe.Timer.stamp() - __scanStart) * 1000) + 'ms');
+		#end
+
+		// 3) 舞台与角色脚本
+		var stageName:String = song.stage != null && song.stage.length > 0 ? song.stage : 'stage';
+		scanResolved('stages/$stageName.lua');
+		scanResolved('stages/$stageName.hx');
+		for (charName in [song.player1, song.player2, song.gfVersion])
+		{
+			if (charName == null || charName.length == 0) continue;
+			scanResolved('characters/$charName.lua');
+			scanResolved('characters/$charName.hx');
+		}
+
+		// 4) 本曲事件 / note type 对应的 custom_events、custom_notetypes（可能在 mod 根目录）
+		if (song.events != null)
+		{
+			for (event in song.events)
+			{
+				if (event == null || event[1] == null) continue;
+				var subs:Array<Dynamic> = cast event[1];
+				if (subs == null) continue;
+				for (sub in subs)
+					if (sub != null && sub[0] != null)
+						events.set(Std.string(sub[0]), true);
+			}
+		}
+		for (name in events.keys())
+		{
+			scanResolved('custom_events/$name.lua');
+			scanResolved('custom_events/$name.hx');
+		}
+		trace('[ScriptScan] events done: ' + Math.round((haxe.Timer.stamp() - __scanStart) * 1000) + 'ms');
+
+		var noteTypes:Map<String, Bool> = new Map();
+		if (song.notes != null)
+		{
+			for (section in song.notes)
+			{
+				if (section == null || section.sectionNotes == null) continue;
+				for (note in section.sectionNotes)
+				{
+					if (note == null || note.length < 4) continue;
+					var type:Dynamic = note[3];
+					if (note.length > 4 && Std.isOfType(note[4], String)) type = note[4];
+					var typeName:String = Std.isOfType(type, String) ? cast type : Note.defaultNoteTypes[Std.int(type)];
+					if (typeName != null && typeName.length > 0)
+						noteTypes.set(typeName, true);
+				}
+			}
+		}
+		for (name in noteTypes.keys())
+		{
+			scanResolved('custom_notetypes/$name.lua');
+			scanResolved('custom_notetypes/$name.hx');
+		}
+		trace('[ScriptScan] notetypes done: ' + Math.round((haxe.Timer.stamp() - __scanStart) * 1000) + 'ms');
+
+		// 5) 脚本里 addCharacterToList 的角色：先记录名字，startThreads 里统一预加载
+		for (name in chars.keys())
+		{
+			if (timedOut()) break;
+			scanResolved('characters/$name.lua');
+			scanResolved('characters/$name.hx');
+		}
+
+		trace('[ScriptScan] done: ' + Math.round((haxe.Timer.stamp() - __scanStart) * 1000) + 'ms'
+			+ (timedOut() ? ' (timed out, remaining assets load in PlayState)' : '')
+			+ ' imagesToPrepare=' + imagesToPrepare.length);
+	}
+	#end
 
 	static var initialThreadCompleted:Bool = true;
 	static var dontPreloadDefaultVoices:Bool = false;
@@ -534,6 +976,9 @@ class LoadingState extends MusicBeatState
 			return;
 		}
 
+		_loadStartMs = haxe.Timer.stamp();
+		_loadCompleteLogged = false;
+
 		_startPool();
 		imagesToPrepare = [];
 		soundsToPrepare = [];
@@ -542,6 +987,11 @@ class LoadingState extends MusicBeatState
 		atlasQueue = [];
 		atlasQueueIdx = 0;
 		_atlasQueueBuilt = false;
+		_textureQueue = [];
+		_textureIdx = 0;
+		_textureQueueBuilt = false;
+		_textureUploadComplete = false;
+		_textureUploadStatus = '';
 
 		// 清空上一次遗留的角色 JSON 缓存，避免新谱面用了旧角色数据
 		Character.clearPreloadedJsonCache();
@@ -562,6 +1012,36 @@ class LoadingState extends MusicBeatState
 
 		var song:SwagSong = PlayState.SONG;
 		var folder:String = Paths.formatToSongPath(Song.loadedSongName);
+
+		// 脚本资源扫描放到加载线程：文件 I/O 慢（冷盘/杀毒扫描）也不会卡住 Freeplay → LoadingState。
+		// 扫描结果先存 _scannedImages/_scannedChars，startThreads 里统一合并，避免并发写 imagesToPrepare。
+		_scannedImages = [];
+		_scannedChars = [];
+		_scannedSounds = [];
+		_scannedMusic = [];
+		#if sys
+		if (ClientPrefs.data.scriptAssetPreload)
+		{
+		threadsMax++;
+		threadPool.run(() ->
+		{
+			#if android
+			android.CpuScheduler.applyForLoadingThread();
+			#end
+			var __scanT0:Float = haxe.Timer.stamp();
+			try
+			{
+				scanScriptAssets(song, folder);
+			}
+			catch (e:Dynamic)
+			{
+				trace('[Loading] script asset scan failed: $e');
+			}
+			trace('[Loading] script asset scan: ' + Math.round((haxe.Timer.stamp() - __scanT0) * 1000) + 'ms');
+			completedThread();
+		});
+		}
+		#end
 
 		// 并行化：note skin + note splash + preload.json（任务1）
 		threadsMax++;
@@ -707,6 +1187,28 @@ class LoadingState extends MusicBeatState
 					gfVersion = 'gf';
 
 				preloadCharacter(player1, prefixVocals);
+
+				// 预加载 Change Character 事件涉及的角色：
+				// PlayState 的 eventPushedUnique 会对每条 Change Character 同步 new Character()，
+				// 而这些角色常见 4096/8192 的大图集，实测能把 generateSong 卡住 1.7s。
+				// 在加载线程里先解码，PlayState 创建时命中缓存，主线程只建精灵。
+				if (song.events != null)
+				{
+					var preloadedEventChars:Map<String, Bool> = new Map();
+					for (event in song.events)
+					{
+						if (event == null || event[1] == null) continue;
+						for (i in 0...event[1].length)
+						{
+							var sub:Dynamic = event[1][i];
+							if (sub == null || sub[0] != 'Change Character' || sub[2] == null) continue;
+							var charName:String = Std.string(sub[2]);
+							if (charName.length == 0 || preloadedEventChars.exists(charName)) continue;
+							preloadedEventChars.set(charName, true);
+							preloadCharacter(charName, null);
+						}
+					}
+				}
 
 				dontPreloadDefaultVoices = false;
 				if (!dontPreloadDefaultVoices && prefixVocals != null)
@@ -1046,11 +1548,53 @@ class LoadingState extends MusicBeatState
 		// 流式播放开启时，加载界面不再整首预解码 Inst / Voices：
 		// 由 PlayState 在开唱时按缓冲边解码边播，否则这里会先把整首 PCM 解进内存，抵消流式收益。
 		// 在计算 loadMax 之前清空，保证进度条计数与实际调度任务一致。
+		var skippedSongAudio:Int = 0;
 		if (ClientPrefs.data.streamSongAudio)
+		{
+			skippedSongAudio = songsToPrepare.length;
 			songsToPrepare = [];
+		}
+
+		// 合并脚本扫描结果：此时所有 prepare 线程都已完成，主线程操作列表是安全的。
+		for (img in _scannedImages)
+			if (!imagesToPrepare.contains(img))
+				imagesToPrepare.push(img);
+		for (char in _scannedChars)
+		{
+			try
+			{
+				preloadCharacter(char, null);
+			}
+			catch (e:Dynamic)
+			{
+				trace('[Loading] failed to preload scanned character "$char": $e');
+			}
+		}
+		for (sound in _scannedSounds)
+			if (!soundsToPrepare.contains(sound))
+				soundsToPrepare.push(sound);
+		for (m in _scannedMusic)
+			if (!musicToPrepare.contains(m))
+				musicToPrepare.push(m);
+		_scannedImages = [];
+		_scannedChars = [];
+		_scannedSounds = [];
+		_scannedMusic = [];
+
+		// 去重：避免同一资源被多个来源重复加入，导致重复解码 / 多线程同时 Sound.fromFile
+		imagesToPrepare = dedupeStrings(imagesToPrepare);
+		soundsToPrepare = dedupeStrings(soundsToPrepare);
+		musicToPrepare = dedupeStrings(musicToPrepare);
+		songsToPrepare = dedupeStrings(songsToPrepare);
 
 		loadMax = imagesToPrepare.length + soundsToPrepare.length + musicToPrepare.length + songsToPrepare.length;
 		loaded = 0;
+
+		trace('[Loading] stream=' + ClientPrefs.data.streamSongAudio
+			+ ' skipSongAudio=' + skippedSongAudio
+			+ ' images=' + imagesToPrepare.length
+			+ ' sounds=' + soundsToPrepare.length
+			+ ' music=' + musicToPrepare.length);
 
 		// then start threads
 		_threadFunc();
@@ -1144,8 +1688,10 @@ class LoadingState extends MusicBeatState
 				for (file in split)
 				{
 					var trimmed:String = file.trim();
+					prepareMutex.acquire();
 					if (!imagesToPrepare.contains(trimmed))
 						imagesToPrepare.push(trimmed);
+					prepareMutex.release();
 				}
 			}
 			#if flxanimate
@@ -1186,22 +1732,38 @@ class LoadingState extends MusicBeatState
 		var file:String = Paths.getPath(LanguageBasic.getFileTranslation(key) + '.${Paths.SOUND_EXT}', SOUND, path, modsAllowed);
 
 		// trace('precaching sound: $file');
-		if (!Paths.currentTrackedSounds.exists(file))
+		soundMutex.acquire();
+		try
 		{
-			if (#if sys FileSystem.exists(file) || #end OpenFlAssets.exists(file, SOUND))
+			if (!Paths.currentTrackedSounds.exists(file))
 			{
-				var sound:Sound = #if sys Sound.fromFile(file) #else OpenFlAssets.getSound(file, false) #end;
-				mutex.acquire();
-				Paths.currentTrackedSounds.set(file, sound);
-				mutex.release();
-			}
-			else if (beepOnNull)
-			{
-				trace('SOUND NOT FOUND: $key, PATH: $path');
-				FlxG.log.error('SOUND NOT FOUND: $key, PATH: $path');
-				return FlxAssets.getSound('flixel/sounds/beep');
+				if (#if sys FileSystem.exists(file) || #end OpenFlAssets.exists(file, SOUND))
+				{
+					var __sndT0:Float = haxe.Timer.stamp();
+					var sound:Sound = #if sys Sound.fromFile(file) #else OpenFlAssets.getSound(file, false) #end;
+					var __sndMs:Int = Math.round((haxe.Timer.stamp() - __sndT0) * 1000);
+					if (__sndMs >= 50)
+						trace('[Loading] sound slow: $key ${__sndMs}ms');
+					mutex.acquire();
+					Paths.currentTrackedSounds.set(file, sound);
+					mutex.release();
+				}
+				else if (beepOnNull)
+				{
+					soundMutex.release();
+					trace('SOUND NOT FOUND: $key, PATH: $path');
+					FlxG.log.error('SOUND NOT FOUND: $key, PATH: $path');
+					return FlxAssets.getSound('flixel/sounds/beep');
+				}
 			}
 		}
+		catch (e:Dynamic)
+		{
+			soundMutex.release();
+			trace('[Loading] sound load failed: $key ($e)');
+			return beepOnNull ? FlxAssets.getSound('flixel/sounds/beep') : null;
+		}
+		soundMutex.release();
 		mutex.acquire();
 		Paths.localTrackedAssets.push(file);
 		mutex.release();
@@ -1244,7 +1806,13 @@ class LoadingState extends MusicBeatState
 			if (#if sys FileSystem.exists(file) || #end OpenFlAssets.exists(file, IMAGE))
 			{
 				#if sys
+				var __decodeT0:Float = haxe.Timer.stamp();
 				var bitmap:BitmapData = BitmapData.fromFile(file);
+				var __decodeMs:Int = Math.round((haxe.Timer.stamp() - __decodeT0) * 1000);
+				if (__decodeMs >= 80)
+					trace('[Loading] image slow: $key ${__decodeMs}ms');
+				if (bitmap != null && (bitmap.width >= 4096 || bitmap.height >= 4096))
+					trace('[Loading] texture huge: $key ${bitmap.width}x${bitmap.height} (${__decodeMs}ms)');
 				#else
 				var bitmap:BitmapData = OpenFlAssets.getBitmapData(file, false);
 				#end
