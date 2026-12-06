@@ -36,9 +36,145 @@ class LoadingState extends MusicBeatState
 	static var _loadStartMs:Float = 0;
 	static var _loadCompleteLogged:Bool = false;
 
+	// ===== release 编译也有效的加载诊断日志 =====
+	// 不依赖 trace()/debug 宏：直接追加写 logs/loading_trace.txt。
+	// 每次 prepareToSong() 会清空文件，所以文件里只有最近一次进歌的完整过程。
+	#if sys
+	static var loadTraceReady:Bool = false;
+	static var loadTracePath:String = '';
+	static var loadTraceStart:Float = 0;
+	static var loadTraceMutex:Mutex = new Mutex();
+	static var loadTraceFrameTick:Float = 0;
+
+	static function loadTrace(msg:String):Void
+	{
+		if (!loadTraceReady) return;
+		var ms:Int = Math.round((haxe.Timer.stamp() - loadTraceStart) * 1000);
+		var line:String = '+' + ms + 'ms ' + msg;
+		try
+		{
+			loadTraceMutex.acquire();
+			var out = sys.io.File.append(loadTracePath, false);
+			out.writeString(line + '\n');
+			out.close();
+			loadTraceMutex.release();
+		}
+		catch (e:Dynamic)
+		{
+			try loadTraceMutex.release() catch (_:Dynamic) {}
+		}
+	}
+
+	static function loadTraceInit(songName:String):Void
+	{
+		#if sys
+		try
+		{
+			var folder:String = #if android mobile.backend.StorageUtil.getExternalStorageDirectory() + #else Sys.getCwd() + #end 'logs/';
+			if (!sys.FileSystem.exists(folder)) sys.FileSystem.createDirectory(folder);
+			loadTracePath = folder + 'loading_trace.txt';
+			sys.io.File.saveContent(loadTracePath, '');
+			loadTraceStart = haxe.Timer.stamp();
+			loadTraceReady = true;
+			loadTrace('=== prepareToSong song=' + songName
+				+ ' stream=' + ClientPrefs.data.streamSongAudio
+				+ ' cacheOnGPU=' + ClientPrefs.data.cacheOnGPU
+				+ ' scriptAssetPreload=' + ClientPrefs.data.scriptAssetPreload
+				+ ' loadingThreads=' + ClientPrefs.data.loadingThreadCount);
+		}
+		catch (e:Dynamic)
+		{
+			loadTraceReady = false;
+			trace('[Loading] trace init failed: $e');
+		}
+		#end
+	}
+	#end
+
+	inline static function loadTraceD(msg:String):Void
+	{
+		#if sys
+		loadTrace(msg);
+		#end
+	}
+
+	static function mapCount<TK, TV>(m:Map<TK, TV>):Int
+	{
+		var n:Int = 0;
+		for (_ in m.keys()) n++;
+		return n;
+	}
+
 	static var originalBitmapKeys:Map<String, String> = [];
 	static var requestedBitmaps:Map<String, BitmapData> = [];
 	static var mutex:Mutex;
+
+	// 真实进度：loaded 只数 worker 任务返回，不代表资源已真正可用。
+	// cacheDoneCount 只在图片被主线程 cacheBitmap（或确认已缓存/失败）后递增；
+	// atlasPlanned 在 startThreads 里按同一条件预先统计，保证进度分母从一开始就是完整的。
+	static var cacheDoneCount:Int = 0;
+	static var atlasPlanned:Int = 0;
+	static var progressDone:Int = 0;
+	static var progressTotal:Int = 0;
+	// 已在缓存里命中、无需解码/上传的图片，不进入进度显示
+	static var skippedImagesTotal:Int = 0;
+	static var skippedImagesDone:Int = 0;
+	static var imageCacheTotal:Int = 0;
+	// 实际投递到线程池的任务数/已返回数，与 loaded 分离：
+	// loaded 语义混乱（含缓存命中项），完成判定必须用这个。
+	static var tasksTotal:Int = 0;
+	static var tasksDone:Int = 0;
+
+	inline static function markImageCacheDone()
+	{
+		if (mutex != null)
+		{
+			mutex.acquire();
+			cacheDoneCount++;
+			mutex.release();
+		}
+		else
+			cacheDoneCount++;
+	}
+
+	inline static function markImageSkipped()
+	{
+		if (mutex != null)
+		{
+			mutex.acquire();
+			skippedImagesDone++;
+			mutex.release();
+		}
+		else
+			skippedImagesDone++;
+	}
+
+	inline static function imageRequestKey(key:String):String
+	{
+		var k:String = 'images/$key';
+		#if TRANSLATIONS_ALLOWED k = LanguageBasic.getFileTranslation(k); #end
+		if (k.lastIndexOf('.') < 0) k += '.png';
+		return k;
+	}
+
+	@:access(flixel.system.frontEnds.BitmapFrontEnd._cache)
+	static function isImageAlreadyCached(key:String):Bool
+	{
+		var k:String = imageRequestKey(key);
+		if (Paths.currentTrackedAssets.exists(k)) return true;
+		return FlxG.bitmap._cache.exists(k) && FlxG.bitmap._cache.get(k) != null;
+	}
+
+	@:access(backend.Paths._atlasCache)
+	static function isSparrowAtlasCached(key:String):Bool
+	{
+		var k:String = 'Sparrow|$key';
+		if (!Paths._atlasCache.exists(k)) return false;
+		var cached:flixel.graphics.frames.FlxAtlasFrames = Paths._atlasCache.get(k);
+		if (cached == null) return true;
+		return cached.parent != null && cached.parent.bitmap != null && FlxG.bitmap.get(cached.parent.key) == cached.parent;
+	}
+
 	// 保护 imagesToPrepare：prepare() / preloadCharacter() 可能被多个加载线程调用
 	static var prepareMutex:Mutex = new Mutex();
 	// 串行化 Sound.fromFile：并发解码同一/不同音频在部分设备上会触发 native 异常（hxSehException）
@@ -80,7 +216,6 @@ class LoadingState extends MusicBeatState
 	var pessy:FlxSprite;
 	var loadingText:FlxText;
 
-	var timePassed:Float;
 	var shakeFl:Float;
 	var shakeMult:Float = 0;
 
@@ -165,9 +300,11 @@ class LoadingState extends MusicBeatState
 		bg.updateHitbox();
 		addBehindBar(bg);
 
-		loadingText = new FlxText(520, 600, 400, LanguageBasic.getPhrase('now_loading', 'Now Loading', ['...']), 32);
-		loadingText.setFormat(Paths.font("vcr.ttf"), 32, FlxColor.WHITE, LEFT, OUTLINE_FAST, FlxColor.BLACK);
+		loadingText = new FlxText(0, 600, FlxG.width, 'Loading assets 0% (0/0)', 32);
+		loadingText.setFormat(Paths.font("vcr.ttf"), 32, FlxColor.WHITE, CENTER, OUTLINE_FAST, FlxColor.BLACK);
 		loadingText.borderSize = 2;
+		// 最大宽度与画面同宽，避免原文案在窄框内被裁剪
+		loadingText.wordWrap = false;
 		addBehindBar(loadingText);
 
 		logo = new FlxSprite(0, 0).loadGraphic(Paths.image('loading_screen/icon'));
@@ -206,6 +343,11 @@ class LoadingState extends MusicBeatState
 	}
 
 	var transitioning:Bool = false;
+	// 加载真正完成先停一小会儿，让进度条/文本有机会完整渲染到 100% 再转场
+	var barSettleDelay:Float = -1;
+	// 一旦检测到完成就锁存，避免 checkLoaded() 的边界波动让停顿计时反复归零
+	var loadDoneDetected:Bool = false;
+	var lastTracedPercent:Float = -1;
 
 	override function update(elapsed:Float)
 	{
@@ -215,18 +357,55 @@ class LoadingState extends MusicBeatState
 
 		if (!transitioning)
 		{
-			if (!finishedLoading && checkLoaded())
+			if (!loadDoneDetected && !finishedLoading && checkLoaded())
 			{
-				if (stateChangeDelay <= 0)
+				loadDoneDetected = true;
+				// 先强制填满一次，保证至少有一帧能渲染出 100%
+				barSettleDelay = 0.15;
+				intendedPercent = 1;
+				progressDone = progressTotal;
+				curPercent = 1;
+				bar.scale.x = barWidth;
+				bar.updateHitbox();
+				trace('[Loading] done detected, settle=' + barSettleDelay + ' stateChangeDelay=' + stateChangeDelay);
+				loadTraceD('DONE DETECTED tasks=' + tasksDone + '/' + tasksTotal
+					+ ' loaded=' + loaded + '/' + loadMax
+					+ ' skipped=' + skippedImagesDone + '/' + skippedImagesTotal
+					+ ' cache=' + cacheDoneCount + '/' + imageCacheTotal
+					+ ' pending=' + mapCount(requestedBitmaps)
+					+ ' atlas=' + atlasQueueIdx + '/' + atlasPlanned
+					+ ' progress=' + Math.round(calcProgress() * 100) + '%');
+			}
+
+			if (loadDoneDetected)
+			{
+				if (barSettleDelay > 0)
+					barSettleDelay -= elapsed;
+				if (stateChangeDelay > 0)
+					stateChangeDelay = Math.max(0, stateChangeDelay - elapsed);
+				if (barSettleDelay <= 0 && stateChangeDelay <= 0)
 				{
+					loadTraceD('SWITCH STATE elapsed=' + Math.round((haxe.Timer.stamp() - _loadStartMs) * 1000) + 'ms');
 					transitioning = true;
 					onLoad();
 					return;
 				}
-				else
-					stateChangeDelay = Math.max(0, stateChangeDelay - elapsed);
+				// 停顿期间锁死 100%，避免进度条来回插值闪烁
+				intendedPercent = 1;
+				progressDone = progressTotal;
 			}
-			intendedPercent = loaded / loadMax;
+			else
+			{
+				var p:Float = calcProgress();
+				if (lastTracedPercent >= 0 && p - lastTracedPercent > 0.15)
+					loadTraceD('PERCENT JUMP ' + Math.round(lastTracedPercent * 100) + '% -> '
+						+ Math.round(p * 100) + '% tasks=' + tasksDone + '/' + tasksTotal
+						+ ' loaded=' + loaded + '/' + loadMax
+						+ ' cache=' + cacheDoneCount + '/' + imageCacheTotal
+						+ ' pending=' + mapCount(requestedBitmaps));
+				lastTracedPercent = p;
+				intendedPercent = p;
+			}
 		}
 
 		if (curPercent != intendedPercent)
@@ -250,27 +429,11 @@ class LoadingState extends MusicBeatState
 		#end
 
 		#if PSYCH_WATERMARKS // PSYCH LOADING SCREEN
-		timePassed += elapsed;
 		shakeFl += elapsed * 3000;
-		var dots:String = '';
-		switch (Math.floor(timePassed % 1 * 3))
-		{
-			case 0:
-				dots = '.';
-			case 1:
-				dots = '..';
-			case 2:
-				dots = '...';
-		}
-		loadingText.text = LanguageBasic.getPhrase('now_loading', 'Now Loading{1}', [dots]);
-		if (_textureUploadStatus != null && _textureUploadStatus.length > 0)
-		{
-			loadingText.text = _textureUploadStatus;
-			// 上传状态比 "Now Loading..." 长，400px 宽 + 32px 字号会折行
-			loadingText.wordWrap = false;
-		}
-		else
-			loadingText.wordWrap = true;
+		// 固定英文进度文案，不进入多语言系统，避免改动语言包。
+		// 百分比与计数都来自 calcProgress() 的三阶段真实进度。
+		var percent:Int = Std.int(Math.min(1.0, intendedPercent) * 100);
+		loadingText.text = 'Loading assets ' + percent + '% (' + progressDone + '/' + progressTotal + ')';
 
 		if (!spawnedPessy)
 		{
@@ -381,43 +544,88 @@ class LoadingState extends MusicBeatState
 		mutex = null;
 	}
 
+	// 进度基于三阶段真实工作量：worker 解码 + 主线程 cache + 图集帧构建。
+	// 只有这三段全做完才会显示 100%，不再出现“解码完就 100% 但还在上传纹理”的假完成。
+	static function calcProgress():Float
+	{
+		// tasksDone 里包含缓存命中的图片任务，显示时扣掉它们。
+		// 与 skippedImagesDone 在同一把锁里递增，不会在中间帧出现负数。
+		var loadDone:Int = tasksDone - skippedImagesDone;
+		if (loadDone < 0) loadDone = 0;
+		if (loadDone > loadMax) loadDone = loadMax;
+		var cacheDone:Int = cacheDoneCount;
+		if (cacheDone > imageCacheTotal) cacheDone = imageCacheTotal;
+		var atlasDone:Int = atlasQueueIdx;
+		if (atlasDone > atlasPlanned) atlasDone = atlasPlanned;
+
+		progressTotal = loadMax + imageCacheTotal + atlasPlanned;
+		progressDone = loadDone + cacheDone + atlasDone;
+		// 全部资源都在缓存里、没有实际工作时要直接显示完成，而不是 0%
+		if (progressTotal <= 0) return 1;
+		return Math.min(1.0, progressDone / progressTotal);
+	}
+
 	public static function checkLoaded():Bool
 	{
-		// 分帧缓存后台预解码的 Bitmap（每帧至多 4 张），避免最后一条线程完成时大量 bitmap 同帧 cacheBitmap 造成进度条卡住
-		var drained:Map<String, BitmapData> = requestedBitmaps;
-		requestedBitmaps = [];
-		var origDrained:Map<String, String> = originalBitmapKeys;
-		originalBitmapKeys = [];
-		if (drained != null)
-		{
-			var drainBudget:Int = 4;
-			for (key => bitmap in drained)
-			{
-				if (drainBudget <= 0)
-				{
-					// 未处理完的还回去，留给下一帧
-					if (bitmap != null) requestedBitmaps.set(key, bitmap);
-					originalBitmapKeys.set(key, origDrained.get(key));
-					break;
-				}
-				if (bitmap != null && Paths.cacheBitmap(origDrained.get(key), bitmap) != null)
-				{
-					// trace('finished preloading image $key');
-				}
-				else
-					trace('failed to cache image $key');
-				drainBudget--;
-			}
-		}
-		// 未排完的 requestedBitmaps 留到下一帧继续
+		// 分帧缓存后台预解码的 Bitmap（每帧至多 4 张），避免最后一条线程完成时大量 bitmap 同帧 cacheBitmap 造成进度条卡住。
+		// 注意：以前这里把整个 map 换出来，预算用完时 break 只把“当前一张”放回去，
+		// 剩下的十几张会被永久丢弃 —— 这就是进度卡在 79% 然后被强制补成 100% 的根因。
+		// 现在改成按 key 快照，逐张从原 map 移除；没轮到的自然留在原 map 里，下一帧继续。
+		var pendingKeys:Array<String> = [];
+		if (mutex != null) mutex.acquire();
+		for (k in requestedBitmaps.keys()) pendingKeys.push(k);
+		if (mutex != null) mutex.release();
 
+		var drainBudget:Int = 4;
+		var drainedCount:Int = 0;
+		for (key in pendingKeys)
+		{
+			if (drainBudget <= 0) break;
+			drainedCount++;
+			if (mutex != null) mutex.acquire();
+			var bitmap:BitmapData = requestedBitmaps.get(key);
+			var origKey:String = originalBitmapKeys.get(key);
+			requestedBitmaps.remove(key);
+			originalBitmapKeys.remove(key);
+			if (mutex != null) mutex.release();
+
+			var __cacheT0:Float = haxe.Timer.stamp();
+			var cachedOk:Bool = bitmap != null && Paths.cacheBitmap(origKey, bitmap) != null;
+			var __cacheMs:Int = Math.round((haxe.Timer.stamp() - __cacheT0) * 1000);
+			// 只记录异常/大图/慢图，普通小图由 DRAIN + SNAPSHOT 汇总覆盖
+			var __huge:Bool = bitmap != null && (bitmap.width >= 4096 || bitmap.height >= 4096);
+			if (!cachedOk || __huge || __cacheMs >= 50)
+				loadTraceD('CACHE IMAGE ' + origKey
+					+ ' ' + (cachedOk ? 'ok' : 'FAIL')
+					+ ' ' + __cacheMs + 'ms'
+					+ ' ' + (bitmap != null ? bitmap.width + 'x' + bitmap.height : 'null'));
+			if (!cachedOk)
+				trace('failed to cache image $key');
+			// 无论成功/失败，这张图在主线程的缓存阶段都结束了
+			if (mutex != null)
+			{
+				mutex.acquire();
+				cacheDoneCount++;
+				mutex.release();
+			}
+			else
+				cacheDoneCount++;
+			drainBudget--;
+		}
+		if (pendingKeys.length > 0)
+			loadTraceD('DRAIN processed=' + drainedCount + '/' + pendingKeys.length
+				+ ' pending=' + mapCount(requestedBitmaps));
+
+		// 重要：完成判定必须用 tasksDone/tasksTotal，不能用 loaded。
+		// loaded 会把“缓存命中、无需解码”的图片任务也数进去，导致它提前追上 loadMax。
+		var workersDone:Bool = initialThreadCompleted && (tasksTotal <= 0 || tasksDone >= tasksTotal);
+		// 图片必须全部走完主线程 cache（成功/确认已缓存/缺失失败都算结掉），否则进度还没满就转场
+		var cacheDone:Bool = cacheDoneCount >= imageCacheTotal;
 		// 预加载线程全部完成后（此时 FlxGraphic 都已注册），从预加载列表中筛出 sparrow 图集
-		if (!_atlasQueueBuilt && loaded >= loadMax && initialThreadCompleted && !requestedBitmaps.keys().hasNext())
+		if (!_atlasQueueBuilt && workersDone && cacheDone && !requestedBitmaps.keys().hasNext())
 		{
 			_atlasQueueBuilt = true;
-			for (img in imagesToPrepare)
-				if (img != null && img.length > 0 && Paths.sparrowXmlExists(img))
-					atlasQueue.push(img);
+			loadTraceD('ATLAS QUEUE ready=' + atlasQueue.length + ' planned=' + atlasPlanned);
 		}
 
 		// 每帧至多构建一个 FlxAtlasFrames（XML 解析 + 帧切分），分摊到加载条期间，避免 create() 首帧卡顿
@@ -431,64 +639,37 @@ class LoadingState extends MusicBeatState
 				Paths.getSparrowAtlas(key);
 				var __atlasMs:Int = Math.round((haxe.Timer.stamp() - __atlasT0) * 1000);
 				if (__atlasMs >= 50)
+				{
+					loadTraceD('ATLAS BUILD SLOW ' + key + ' ' + __atlasMs + 'ms '
+						+ atlasQueueIdx + '/' + atlasQueue.length);
 					trace('[Loading] atlas slow: $key ${__atlasMs}ms');
+				}
 			}
-			catch (e:Dynamic) {}
+			catch (e:Dynamic)
+			{
+				loadTraceD('ATLAS FAIL ' + key + ' ' + Std.string(e));
+			}
 		}
 
-		// trace('we checked if loaded');
-		var done:Bool = (loaded >= loadMax && initialThreadCompleted && atlasQueueIdx >= atlasQueue.length && !requestedBitmaps.keys().hasNext());
+		var done:Bool = (workersDone && cacheDone && atlasQueueIdx >= atlasQueue.length && !requestedBitmaps.keys().hasNext());
+		// 每 500ms 打一次完整快照，定位是哪一段把进度推到 100%
+		var __now:Float = haxe.Timer.stamp();
+		if (__now - loadTraceFrameTick >= 0.5)
+		{
+			loadTraceFrameTick = __now;
+			loadTraceD('SNAPSHOT done=' + done
+				+ ' tasks=' + tasksDone + '/' + tasksTotal
+				+ ' loaded=' + loaded + '/' + loadMax
+				+ ' skipped=' + skippedImagesDone + '/' + skippedImagesTotal
+				+ ' cache=' + cacheDoneCount + '/' + imageCacheTotal
+				+ ' pending=' + mapCount(requestedBitmaps)
+				+ ' atlas=' + atlasQueueIdx + '/' + atlasPlanned
+				+ ' progress=' + Math.round(calcProgress() * 100) + '%');
+		}
 		if (done && !_loadCompleteLogged && _loadStartMs > 0)
 		{
 			_loadCompleteLogged = true;
 			trace('[Loading] complete=' + Math.round((haxe.Timer.stamp() - _loadStartMs) * 1000) + 'ms images=' + imagesToPrepare.length);
-		}
-
-		// 纹理预上传：PlayState 里第一次创建精灵时的 GL 上传是首歌黑屏的主因之一。
-		// 加载完成后、切换前在主线程分帧上传，让加载条保持可见；设置可关闭。
-		if (done && ClientPrefs.data.preloadTextures && !_textureUploadComplete)
-		{
-			if (!_textureQueueBuilt)
-			{
-				_textureQueueBuilt = true;
-				var ctx0 = FlxG.stage.context3D;
-				if (ctx0 != null)
-				{
-					for (key in Paths.currentTrackedAssets.keys())
-					{
-						var g = Paths.currentTrackedAssets.get(key);
-						if (g != null && g.bitmap != null)
-							_textureQueue.push(g);
-					}
-				}
-				_textureIdx = 0;
-				trace('[Loading] texture upload queue=' + _textureQueue.length + (ctx0 == null ? ' (no Context3D)' : ''));
-			}
-
-			if (_textureQueue.length > 0 && _textureIdx < _textureQueue.length)
-			{
-				var ctx = FlxG.stage.context3D;
-				if (ctx != null)
-				{
-					// 每帧一个：超大纹理上传本身仍会阻塞该帧，但不会在 PlayState 里黑屏
-					var g:flixel.graphics.FlxGraphic = _textureQueue[_textureIdx++];
-					try
-					{
-						g.bitmap.getTexture(ctx);
-					}
-					catch (e:Dynamic)
-					{
-						trace('[Loading] texture upload failed: $e');
-					}
-				}
-				else
-					_textureIdx = _textureQueue.length;
-				_textureUploadStatus = LanguageBasic.getPhrase('uploading_textures', 'Uploading textures') + ' ' + _textureIdx + '/' + _textureQueue.length;
-				return false;
-			}
-			_textureUploadComplete = true;
-			_textureUploadStatus = '';
-			trace('[Loading] texture upload done: ' + _textureQueue.length + ' textures');
 		}
 
 		return done;
@@ -547,13 +728,6 @@ class LoadingState extends MusicBeatState
 	static var atlasQueue:Array<String> = [];
 	static var atlasQueueIdx:Int = 0;
 	static var _atlasQueueBuilt:Bool = false;
-
-	// 纹理预上传（GPU）阶段：加载完成、切到 PlayState 之前分帧上传
-	static var _textureQueue:Array<flixel.graphics.FlxGraphic> = [];
-	static var _textureIdx:Int = 0;
-	static var _textureQueueBuilt:Bool = false;
-	static var _textureUploadComplete:Bool = false;
-	static var _textureUploadStatus:String = '';
 
 	static function dedupeStrings(arr:Array<String>):Array<String>
 	{
@@ -978,6 +1152,9 @@ class LoadingState extends MusicBeatState
 
 		_loadStartMs = haxe.Timer.stamp();
 		_loadCompleteLogged = false;
+		#if sys
+		loadTraceInit(PlayState.SONG.song);
+		#end
 
 		_startPool();
 		imagesToPrepare = [];
@@ -987,11 +1164,15 @@ class LoadingState extends MusicBeatState
 		atlasQueue = [];
 		atlasQueueIdx = 0;
 		_atlasQueueBuilt = false;
-		_textureQueue = [];
-		_textureIdx = 0;
-		_textureQueueBuilt = false;
-		_textureUploadComplete = false;
-		_textureUploadStatus = '';
+		cacheDoneCount = 0;
+		atlasPlanned = 0;
+		skippedImagesTotal = 0;
+		skippedImagesDone = 0;
+		imageCacheTotal = 0;
+		progressDone = 0;
+		progressTotal = 0;
+		tasksTotal = 0;
+		tasksDone = 0;
 
 		// 清空上一次遗留的角色 JSON 缓存，避免新谱面用了旧角色数据
 		Character.clearPreloadedJsonCache();
@@ -1005,6 +1186,11 @@ class LoadingState extends MusicBeatState
 			if (threadsCompleted == threadsMax)
 			{
 				clearInvalids();
+				loadTraceD('prepare all done -> startThreads'
+					+ ' imgs=' + imagesToPrepare.length
+					+ ' sounds=' + soundsToPrepare.length
+					+ ' music=' + musicToPrepare.length
+					+ ' songs=' + songsToPrepare.length);
 				startThreads();
 				initialThreadCompleted = true;
 			}
@@ -1587,14 +1773,51 @@ class LoadingState extends MusicBeatState
 		musicToPrepare = dedupeStrings(musicToPrepare);
 		songsToPrepare = dedupeStrings(songsToPrepare);
 
-		loadMax = imagesToPrepare.length + soundsToPrepare.length + musicToPrepare.length + songsToPrepare.length;
+		// 已在缓存里的图片无需解码/上传，从进度分母中剔除，避免最后几下瞬间跳满
+		skippedImagesTotal = 0;
+		for (img in imagesToPrepare)
+			if (img != null && img.length > 0 && isImageAlreadyCached(img))
+				skippedImagesTotal++;
+		imageCacheTotal = imagesToPrepare.length - skippedImagesTotal;
+		if (imageCacheTotal < 0) imageCacheTotal = 0;
+		skippedImagesDone = 0;
+		cacheDoneCount = 0;
+
+		// 进度分母包含图集帧构建阶段，一开始就算进去，避免中途倒退。
+		// 队列也在这里一次性定稿：如果等到 checkLoaded() 再按缓存状态重建，
+		// 缓存失效会让实际队列长度和分母不一致（日志里出现过 planned=14 / built=15）。
+		atlasPlanned = 0;
+		atlasQueue = [];
+		for (img in imagesToPrepare)
+			if (img != null && img.length > 0 && Paths.sparrowXmlExists(img) && !isSparrowAtlasCached(img))
+			{
+				atlasPlanned++;
+				atlasQueue.push(img);
+			}
+
+		loadMax = imageCacheTotal + soundsToPrepare.length + musicToPrepare.length + songsToPrepare.length;
 		loaded = 0;
+		// 完成判定只看真正投递出去的任务，缓存命中的图片任务也算任务（它们也要返回）。
+		tasksTotal = imagesToPrepare.length + soundsToPrepare.length + musicToPrepare.length + songsToPrepare.length;
+		tasksDone = 0;
 
 		trace('[Loading] stream=' + ClientPrefs.data.streamSongAudio
 			+ ' skipSongAudio=' + skippedSongAudio
 			+ ' images=' + imagesToPrepare.length
 			+ ' sounds=' + soundsToPrepare.length
 			+ ' music=' + musicToPrepare.length);
+		loadTraceD('COUNTS images=' + imagesToPrepare.length
+			+ ' skippedCached=' + skippedImagesTotal
+			+ ' imageCacheTotal=' + imageCacheTotal
+			+ ' sounds=' + soundsToPrepare.length
+			+ ' music=' + musicToPrepare.length
+			+ ' songs=' + songsToPrepare.length
+			+ ' atlasPlanned=' + atlasPlanned
+			+ ' loadMax=' + loadMax
+			+ ' totalTasks=' + tasksTotal);
+		loadTraceD('SKIPPED_IMAGES ' + imagesToPrepare.filter(img -> isImageAlreadyCached(img)).join(','));
+		loadTraceD('DECODE_IMAGES ' + imagesToPrepare.filter(img -> !isImageAlreadyCached(img)).join(','));
+		loadTraceD('ATLAS_IMAGES ' + imagesToPrepare.filter(img -> Paths.sparrowXmlExists(img) && !isSparrowAtlasCached(img)).join(','));
 
 		// then start threads
 		_threadFunc();
@@ -1612,12 +1835,15 @@ class LoadingState extends MusicBeatState
 
 		// for images, they get to have their own thread
 		for (image in imagesToPrepare)
-			initThread(() -> preloadGraphic(image), 'image $image');
+		{
+			// 缓存命中标记与 loaded/tasksDone 在同一把锁里更新，避免中间帧出现负数进度再瞬跳
+			var skipFlag = { value: false };
+			initThread(() -> preloadGraphic(image, skipFlag), 'image $image', skipFlag);
+		}
 	}
 
-	static function initThread(func:Void->Dynamic, traceData:String)
+	static function initThread(func:Void->Dynamic, traceData:String, ?skipFlag:{value:Bool})
 	{
-		// trace('scheduled $func in threadPool');
 		#if debug
 		var threadSchedule = Sys.time();
 		#end
@@ -1632,20 +1858,29 @@ class LoadingState extends MusicBeatState
 			trace('$traceData took ${threadStart - threadSchedule}s to start preloading');
 			#end
 
+			var taskFailReason:String = '';
 			try
 			{
-				if (func() != null)
+				var taskResult:Dynamic = func();
+				if (taskResult == null)
 				{
-					#if debug
+					taskFailReason = 'null result';
+					trace('ERROR! fail on preloading $traceData ');
+				}
+				#if debug
+				else
+				{
 					var diff = Sys.time() - threadStart;
 					trace('finished preloading $traceData in ${diff}s');
-					#end
 				}
-				else
-					trace('ERROR! fail on preloading $traceData ');
+				#end
 			}
 			catch (e:Dynamic)
 			{
+				taskFailReason = 'EXCEPTION ' + Std.string(e);
+				// 图片任务若连 preloadGraphic 的 catch 都没接住，也要结掉主线程 cache 计数，
+				// 否则真实进度会永远停在 100% 以下
+				if (traceData.startsWith('image ')) markImageCacheDone();
 				trace('ERROR! fail on preloading $traceData: $e');
 			}
 			// 2026-11-20 修复：loaded 由线程池多 worker 并发 ++（read-modify-write，非原子）。
@@ -1653,7 +1888,12 @@ class LoadingState extends MusicBeatState
 			// 永不构建，进游戏后相关贴图缺失。与 preloadSound 等共用同一把 mutex。
 			mutex.acquire();
 			loaded++;
+			tasksDone++;
+			if (skipFlag != null && skipFlag.value)
+				skippedImagesDone++;
 			mutex.release();
+			if (taskFailReason.length > 0)
+				loadTraceD('TASK FAILED ' + traceData + ' ' + taskFailReason);
 		});
 	}
 
@@ -1772,14 +2012,11 @@ class LoadingState extends MusicBeatState
 	}
 
 	@:access(flixel.system.frontEnds.BitmapFrontEnd._cache)
-	static function preloadGraphic(key:String):Null<BitmapData>
+	static function preloadGraphic(key:String, ?skipFlag:{value:Bool}):Null<BitmapData>
 	{
 		try
 		{
-			var requestKey:String = 'images/$key';
-			#if TRANSLATIONS_ALLOWED requestKey = LanguageBasic.getFileTranslation(requestKey); #end
-			if (requestKey.lastIndexOf('.') < 0)
-				requestKey += '.png';
+			var requestKey:String = imageRequestKey(key);
 
 			// 双重缓存检查：
 			// 1. Paths.currentTrackedAssets — 常规资源缓存（被 clearStoredMemory 清空）
@@ -1787,7 +2024,10 @@ class LoadingState extends MusicBeatState
 			// vanilla 角色图集等资源在主菜单加载过，FlxG.bitmap._cache 里还留着，
 			// 跳过它们的 BitmapData.fromFile 能省掉大量重复解码时间。
 			if (Paths.currentTrackedAssets.exists(requestKey))
+			{
+				if (skipFlag != null) skipFlag.value = true; else markImageSkipped();
 				return Paths.currentTrackedAssets.get(requestKey).bitmap;
+			}
 
 			if (FlxG.bitmap._cache.exists(requestKey))
 			{
@@ -1798,6 +2038,7 @@ class LoadingState extends MusicBeatState
 				{
 					Paths.currentTrackedAssets.set(requestKey, cachedGraphic);
 					Paths.trackLocalAsset(requestKey);
+					if (skipFlag != null) skipFlag.value = true; else markImageSkipped();
 					return cachedGraphic.bitmap;
 				}
 			}
@@ -1805,17 +2046,22 @@ class LoadingState extends MusicBeatState
 			var file:String = Paths.getPath(requestKey, IMAGE);
 			if (#if sys FileSystem.exists(file) || #end OpenFlAssets.exists(file, IMAGE))
 			{
-				#if sys
-				var __decodeT0:Float = haxe.Timer.stamp();
-				var bitmap:BitmapData = BitmapData.fromFile(file);
-				var __decodeMs:Int = Math.round((haxe.Timer.stamp() - __decodeT0) * 1000);
-				if (__decodeMs >= 80)
-					trace('[Loading] image slow: $key ${__decodeMs}ms');
-				if (bitmap != null && (bitmap.width >= 4096 || bitmap.height >= 4096))
-					trace('[Loading] texture huge: $key ${bitmap.width}x${bitmap.height} (${__decodeMs}ms)');
-				#else
-				var bitmap:BitmapData = OpenFlAssets.getBitmapData(file, false);
-				#end
+			#if sys
+			var __decodeT0:Float = haxe.Timer.stamp();
+			var bitmap:BitmapData = BitmapData.fromFile(file);
+			var __decodeMs:Int = Math.round((haxe.Timer.stamp() - __decodeT0) * 1000);
+			var __huge:Bool = bitmap != null && (bitmap.width >= 4096 || bitmap.height >= 4096);
+			if (__decodeMs >= 80 || __huge)
+				loadTraceD('IMG HEAVY ' + key
+					+ ' ' + (bitmap != null ? bitmap.width + 'x' + bitmap.height : 'null')
+					+ ' ' + __decodeMs + 'ms');
+			if (__decodeMs >= 80)
+				trace('[Loading] image slow: $key ${__decodeMs}ms');
+			if (__huge)
+				trace('[Loading] texture huge: $key ${__decodeMs}ms');
+			#else
+			var bitmap:BitmapData = OpenFlAssets.getBitmapData(file, false);
+			#end
 
 				mutex.acquire();
 				requestedBitmaps.set(file, bitmap);
@@ -1824,10 +2070,16 @@ class LoadingState extends MusicBeatState
 				return bitmap;
 			}
 			else
+			{
+				markImageCacheDone();
+				loadTraceD('IMG MISSING ' + key + ' file=' + file);
 				trace('no such image $key exists');
+			}
 		}
 		catch (e:haxe.Exception)
 		{
+			markImageCacheDone();
+			loadTraceD('IMG FAIL ' + key + ' ' + e.message);
 			trace('ERROR! fail on preloading image $key');
 		}
 

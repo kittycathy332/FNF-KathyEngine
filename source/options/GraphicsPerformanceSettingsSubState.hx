@@ -281,13 +281,6 @@ class GraphicsPerformanceSettingsSubState extends BaseOptionsMenu
 				BOOL);
 			addOption(option);
 
-			// 纹理预上传：切换 PlayState 前在主线程分帧上传 GPU 纹理，减少进游戏黑屏
-			option = new Option(Language.get('preload_textures'),
-				Language.get('preload_textures_desc'),
-				'preloadTextures',
-				BOOL);
-			addOption(option);
-
 			#if android
 			// Android CPU 调度：默认只提优先级，避免无谓发热；大核绑定作为可选项
 			option = new Option(Language.get('cpu_schedule_mode'),
