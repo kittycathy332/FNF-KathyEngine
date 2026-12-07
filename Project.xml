@@ -254,6 +254,9 @@
 		<permission>android.permission.WRITE_EXTERNAL_STORAGE</permission>
 	</config:android>
 
+	<!-- Android 清单模板覆盖：桌面入口改为单个 activity-alias，图标随系统深浅色自动切换 -->
+	<template path="project/android/native-template" if="android" />
+
 	<!-- Allow Access to Engine Files in iOS -->
 	<haxedef name="SHARE_MOBILE_FILES" if="ios" />
 
