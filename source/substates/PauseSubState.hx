@@ -21,6 +21,8 @@ class PauseSubState extends MusicBeatSubstate
 	var curSelected:Int = 0;
 
 	var pauseMusic:FlxSound;
+	// 流式暂停音乐的文件路径（由 Paths.findStreamSoundPath 反查），destroy 时据此释放 Vorbis 句柄
+	var pauseMusicStreamPath:String = null;
 	var practiceText:FlxText;
 	var skipTimeText:FlxText;
 	var skipTimeTracker:Alphabet;
@@ -75,7 +77,18 @@ class PauseSubState extends MusicBeatSubstate
 		try
 		{
 			var pauseSong:String = getPauseSong();
-			if(pauseSong != null) pauseMusic.loadEmbedded(Paths.music(pauseSong), true, true);
+			if(pauseSong != null)
+			{
+				// 跟随 PlayState 的「歌曲音频流式播放」设置：开启时暂停音乐也走流式，
+				// 避免暂停瞬间才把整首 OGG 解码成 PCM 卡住主线程；失败由 Paths 自动回退整文件。
+				var snd = ClientPrefs.data.streamSongAudio
+					? Paths.loadMusicStream(pauseSong)
+					: Paths.music(pauseSong);
+				// autoDestroy 必须为 false：流式 Sound 归 Paths._streamSounds 统一生命周期管理，
+				// 由 destroy() 里的 releaseStreamSound() 关句柄，不能让 FlxSound 顺手销毁。
+				pauseMusic.loadEmbedded(snd, true, false);
+				pauseMusicStreamPath = Paths.findStreamSoundPath(snd);
+			}
 		}
 		catch(e:Dynamic) {}
 		pauseMusic.volume = 0;
@@ -638,7 +651,14 @@ class PauseSubState extends MusicBeatSubstate
 
 	override function destroy()
 	{
-		pauseMusic.destroy();
+		// 先停引用再关句柄：releaseStreamSound 内部会 stop 引用该 Sound 的 FlxSound，
+		// 再 close + clear Vorbis；必须发生在 pauseMusic.destroy() 之前。
+		if (pauseMusicStreamPath != null)
+		{
+			Paths.releaseStreamSound(pauseMusicStreamPath);
+			pauseMusicStreamPath = null;
+		}
+		if (pauseMusic != null) pauseMusic.destroy();
 		super.destroy();
 	}
 

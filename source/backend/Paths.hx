@@ -751,6 +751,77 @@ inline static public function inst(song:String, ?specialInst:String = null, ?mod
 		return Math.round((haxe.Timer.stamp() - since) * 1000);
 	}
 
+	/**
+	 * 流式加载 music/ 下的音频（暂停音乐等），路径解析与 Paths.music() 完全一致。
+	 * 仅 .ogg + lime_vorbis + 真实文件存在时生效；任何一步失败回退整文件解码。
+	 * 与 loadSongAudioStream 共用 _streamSounds 缓存，释放走 releaseStreamSound(path)。
+	 */
+	public static function loadMusicStream(key:String):Sound
+	{
+		var snd:Sound = tryLoadMusicStream(key);
+		if (snd != null) return snd;
+		return returnSound('music/$key');
+	}
+
+	/**
+	 * 只做流式预热（open + 建 AudioBuffer），失败静默返回 null，不回退整文件解码。
+	 * 供 LoadingState 的 worker 线程调用：回退路径 returnSound() 会碰 trimSoundCache()/
+	 * FlxG.sound.list，跨线程读不安全；预热失败就留给主线程 PauseSubState 自己兜底。
+	 */
+	public static function prewarmMusicStream(key:String):Null<Sound>
+	{
+		return tryLoadMusicStream(key);
+	}
+
+	static function tryLoadMusicStream(key:String):Null<Sound>
+	{
+		#if (lime && lime_vorbis && !html5)
+		var translated:String = LanguageBasic.getFileTranslation('music/$key');
+		var path:String = getPath(translated + '.$SOUND_EXT', SOUND, null, true);
+
+		if (path != null && path.length > 4 && path.toLowerCase().endsWith('.ogg'))
+		{
+			var cached = _streamSounds.get(path);
+			if (cached != null) return cached.sound;
+
+			var exists:Bool = true;
+			#if sys
+			exists = FileSystem.exists(path);
+			#end
+
+			try
+			{
+				var vorbis = VorbisFile.fromFile(path);
+				if (vorbis != null)
+				{
+					var buffer:AudioBuffer = AudioBuffer.fromVorbisFile(vorbis);
+					if (buffer != null)
+					{
+						var sound:Sound = Sound.fromAudioBuffer(buffer);
+						if (sound != null && sound.length > 0)
+						{
+							_streamSounds.set(path, {sound: sound, vorbis: vorbis});
+							if (exists)
+								trace('[AUDIO] music stream ok $key len=' + sound.length + ' (' + path + ')');
+							return sound;
+						}
+						if (sound != null) sound.close();
+					}
+					vorbis.clear();
+				}
+				else if (exists)
+					trace('[AUDIO] music stream unavailable $key (' + path + ')');
+			}
+			catch (e:Dynamic)
+			{
+				if (exists)
+					trace('[AUDIO] music stream failed $key: $e (' + path + ')');
+			}
+		}
+		#end
+		return null;
+	}
+
 	/** 反查某个 Sound 是否来自流式加载，返回其文件路径；不是流式则返回 null。 */
 	public static function findStreamSoundPath(sound:Sound):String
 	{
@@ -847,8 +918,9 @@ inline static public function inst(song:String, ?specialInst:String = null, ?mod
 		}
 	}
 
-	// 释放单条流式试听：先停掉引用它的 FlxSound，再关 Sound / 清 Vorbis 句柄。
-	static function releaseStreamSound(file:String):Bool
+	// 释放单条流式音频：先停掉引用它的 FlxSound，再关 Sound / 清 Vorbis 句柄。
+	// 公开给 PauseSubState 等外部持有者使用，避免流式的 Vorbis 句柄随界面关闭而泄漏。
+	public static function releaseStreamSound(file:String):Bool
 	{
 		var entry = _streamSounds.get(file);
 		if (entry == null) return false;

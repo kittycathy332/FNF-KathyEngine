@@ -721,6 +721,9 @@ class LoadingState extends MusicBeatState
 	static var imagesToPrepare:Array<String> = [];
 	static var soundsToPrepare:Array<String> = [];
 	static var musicToPrepare:Array<String> = [];
+	// 暂停音乐单独走：流式开启时只预热 Vorbis 句柄（不整文件解码），
+	// 不能混进 musicToPrepare —— 那批是三方脚本 Paths.music() 要用的整文件缓存。
+	static var pauseMusicToPrepare:Array<String> = [];
 	static var songsToPrepare:Array<String> = [];
 
 	// 待预构建的 sparrow 图集队列：把 FlxAtlasFrames 构建（XML 解析 + 帧切分）
@@ -1142,6 +1145,7 @@ class LoadingState extends MusicBeatState
 			imagesToPrepare = [];
 			soundsToPrepare = [];
 			musicToPrepare = [];
+			pauseMusicToPrepare = [];
 			songsToPrepare = [];
 			loaded = 0;
 			loadMax = 0;
@@ -1160,6 +1164,7 @@ class LoadingState extends MusicBeatState
 		imagesToPrepare = [];
 		soundsToPrepare = [];
 		musicToPrepare = [];
+		pauseMusicToPrepare = [];
 		songsToPrepare = [];
 		atlasQueue = [];
 		atlasQueueIdx = 0;
@@ -1654,14 +1659,21 @@ class LoadingState extends MusicBeatState
 				// Pause 音乐（原在 PlayState.create() 中同步加载，暂停首次打开时会卡）
 				var pauseMusicName:String = null;
 				if (PauseSubState.songName != null && PauseSubState.songName.length > 0)
-					pauseMusicName = PauseSubState.songName;
+					pauseMusicName = Paths.formatToSongPath(PauseSubState.songName); // 与 PauseSubState.getPauseSong() 的 key 保持一致（formatToSongPath 幂等）
 				else
 				{
 					var fmt:String = Paths.formatToSongPath(ClientPrefs.data.pauseMusic);
 					if (fmt != 'none') pauseMusicName = fmt;
 				}
 				if (pauseMusicName != null)
-					musicToPrepare.push(pauseMusicName);
+				{
+					// 流式开启时只预热 Vorbis 句柄，不把整首 PCM 塞进 currentTrackedSounds；
+					// 关闭时保持原行为（整文件解码），PauseSubState 也按同一设置选择加载方式。
+					if (ClientPrefs.data.streamSongAudio)
+						pauseMusicToPrepare.push(pauseMusicName);
+					else
+						musicToPrepare.push(pauseMusicName);
+				}
 			}
 			catch (e:Dynamic)
 			{
@@ -1771,6 +1783,10 @@ class LoadingState extends MusicBeatState
 		imagesToPrepare = dedupeStrings(imagesToPrepare);
 		soundsToPrepare = dedupeStrings(soundsToPrepare);
 		musicToPrepare = dedupeStrings(musicToPrepare);
+		pauseMusicToPrepare = dedupeStrings(pauseMusicToPrepare);
+		// 脚本扫描到的同名 music 若已按流式预热，就从整文件队列移除，避免重复解码
+		for (pm in pauseMusicToPrepare)
+			musicToPrepare.remove(pm);
 		songsToPrepare = dedupeStrings(songsToPrepare);
 
 		// 已在缓存里的图片无需解码/上传，从进度分母中剔除，避免最后几下瞬间跳满
@@ -1795,22 +1811,26 @@ class LoadingState extends MusicBeatState
 				atlasQueue.push(img);
 			}
 
-		loadMax = imageCacheTotal + soundsToPrepare.length + musicToPrepare.length + songsToPrepare.length;
+		loadMax = imageCacheTotal + soundsToPrepare.length + musicToPrepare.length
+			+ pauseMusicToPrepare.length + songsToPrepare.length;
 		loaded = 0;
 		// 完成判定只看真正投递出去的任务，缓存命中的图片任务也算任务（它们也要返回）。
-		tasksTotal = imagesToPrepare.length + soundsToPrepare.length + musicToPrepare.length + songsToPrepare.length;
+		tasksTotal = imagesToPrepare.length + soundsToPrepare.length + musicToPrepare.length
+			+ pauseMusicToPrepare.length + songsToPrepare.length;
 		tasksDone = 0;
 
 		trace('[Loading] stream=' + ClientPrefs.data.streamSongAudio
 			+ ' skipSongAudio=' + skippedSongAudio
 			+ ' images=' + imagesToPrepare.length
 			+ ' sounds=' + soundsToPrepare.length
-			+ ' music=' + musicToPrepare.length);
+			+ ' music=' + musicToPrepare.length
+			+ ' pauseMusic=' + pauseMusicToPrepare.length);
 		loadTraceD('COUNTS images=' + imagesToPrepare.length
 			+ ' skippedCached=' + skippedImagesTotal
 			+ ' imageCacheTotal=' + imageCacheTotal
 			+ ' sounds=' + soundsToPrepare.length
 			+ ' music=' + musicToPrepare.length
+			+ ' pauseMusic=' + pauseMusicToPrepare.length
 			+ ' songs=' + songsToPrepare.length
 			+ ' atlasPlanned=' + atlasPlanned
 			+ ' loadMax=' + loadMax
@@ -1830,6 +1850,16 @@ class LoadingState extends MusicBeatState
 			initThread(() -> preloadSound('sounds/$sound'), 'sound $sound');
 		for (music in musicToPrepare)
 			initThread(() -> preloadSound('music/$music'), 'music $music');
+		// 暂停音乐：流式开启时只 open + 建 AudioBuffer（不开整文件 PCM），失败静默，
+		// 交给 PauseSubState 打开时自己回退；关闭时保持原整文件解码。
+		for (music in pauseMusicToPrepare)
+			initThread(() -> {
+				if (ClientPrefs.data.streamSongAudio)
+					Paths.prewarmMusicStream(music);
+				else
+					preloadSound('music/$music');
+				return true;
+			}, 'pauseMusic $music');
 		for (song in songsToPrepare)
 			initThread(() -> preloadSound(song, 'songs', true, false), 'song $song');
 
