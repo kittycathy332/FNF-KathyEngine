@@ -82,6 +82,8 @@ import haxe.io.BytesInput;
 	public var scriptAssetPreload:Bool = true; // 加载时扫描 Lua/HScript 的字面量资源并预加载
 	// Android CPU 调度：OFF=不干预 / PRIORITY=仅提主线程优先级 / BIG_CORES=额外尝试绑到中大核
 	public var cpuScheduleMode:String = 'PRIORITY';
+	// Android 包完整性提示：默认开启，关闭后启动时跳过检测与提示（下次启动生效）
+	public var showIntegrityWarning:Bool = true;
 	public var hideHud:Bool = false;
 	public var noteOffset:Int = 0;
 	public var arrowRGB:Array<Array<FlxColor>> = [

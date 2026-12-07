@@ -9,7 +9,12 @@ import openfl.events.Event;
 import openfl.display.StageScaleMode;
 import openfl.display.StageQuality;
 import lime.app.Application;
+import flixel.system.FlxSplash;
 import states.TitleState;
+import states.FirstLaunchState;
+#if android
+import states.integrity.IntegrityWarningState;
+#end
 import states.LogoState;
 import states.EnhancedFlixelState;
 import states.FreeplayState;
@@ -24,6 +29,9 @@ import lime.system.System as LimeSystem;
 import openfl.system.System;
 import Sys;
 import backend.Paths;
+#if android
+import backend.integrity.AppIntegrity;
+#end
 #if (linux || mac)
 import lime.graphics.Image;
 #end
@@ -60,6 +68,22 @@ class Main extends Sprite
 		skipSplash: true, // if the default flixel splash screen should be skipped (实际按 splashMode 决定)
 		startFullscreen: false // if the game should start at fullscreen mode
 	};
+
+	/**
+	 * 首次设置完成后应该进入的启动画面。
+	 * Flixel 内置 splash 不能再由 FlxGame 的 skipSplash 控制（游戏已经启动过），
+	 * 所以这里手动用 FlxSplash 补上，保证顺序仍是：首次设置 → 完整性提示 → logo。
+	 */
+	public static function createPostFirstLaunchState():flixel.FlxState
+	{
+		return switch (ClientPrefs.data.splashMode)
+		{
+			case 'Flixel': new FlxSplash(() -> new TitleState());
+			case 'Flixel+': new EnhancedFlixelState();
+			case 'None': new TitleState();
+			default: new LogoState();
+		};
+	}
 
 	public static var fpsLayer:Sprite;
 	public static var fpsVar:FPSCounter;
@@ -401,6 +425,9 @@ class Main extends Sprite
 		FlxG.signals.postGameStart.addOnce(() ->
 		{
 			ClientPrefs.loadPrefs();
+			// 完整性提示有可能比 Main 末尾的 Language.load() 更早创建，
+			// 这里先把玩家保存的语言载入，保证提示文案不是默认英文。
+			Language.load();
 			#if android
 			// CPU 调度必须在设置加载后应用；切后台再回来时系统可能重置优先级/mask，故重新应用。
 			android.CpuScheduler.apply();
@@ -412,6 +439,25 @@ class Main extends Sprite
 			#end
 			// 加载完设置后再按保存值启用/关闭原生GC
 			applyGarbageCollectorSetting();
+
+			#if android
+			// 非首次启动：语言和设置已就绪，此时再切入完整性提示。
+			// CopyState 会在资源复制完成后自行切入，这里跳过，避免打断复制流程。
+			if (IntegrityWarningState.pendingState != null)
+			{
+				var canSwitch:Bool = true;
+				#if COPYSTATE_ALLOWED
+				if (IntegrityWarningState.pendingState is CopyState)
+					canSwitch = false;
+				#end
+				if (canSwitch)
+				{
+					FlxTransitionableState.skipNextTransIn = false;
+					FlxTransitionableState.skipNextTransOut = false;
+					MusicBeatState.switchState(new IntegrityWarningState(null));
+				}
+			}
+			#end
 		});
 
 		// 启动开屏模式: 'Kathy' = 自定义 Logo 开屏, 'Flixel' = Flixel 自带 splash, 'None' = 直接进游戏
@@ -419,12 +465,16 @@ class Main extends Sprite
 		var splashMode:String = Reflect.field(FlxG.save.data, 'splashMode');
 		if (splashMode == null) splashMode = 'Kathy';
 
+		// 首次设置必须早于任何 logo / splash；内置 FlxSplash 由 FlxGame 在 resetGame 时创建，
+		// 无法中途插入，所以首次启动时一律先跳掉，设置完成后再手动补上。
+		var firstLaunchPending:Bool = (FlxG.save.data.flashing == null && !FirstLaunchState.leftState);
+
 		var skipSplash:Bool = true;
 		var initialGameState:Class<flixel.FlxState> = LogoState;
 		switch (splashMode)
 		{
 			case 'Flixel':
-				skipSplash = false; // 显示 Flixel 自带 splash，随后进入标题
+				skipSplash = !firstLaunchPending; // 首次设置完成后再手动显示 FlxSplash
 				initialGameState = TitleState;
 			case 'None':
 				skipSplash = true; // 不显示任何开屏，直接进入游戏
@@ -448,7 +498,46 @@ class Main extends Sprite
 
 		// addChild(new FlxGame(game.width, game.height, #if COPYSTATE_ALLOWED !CopyState.checkExistingFiles() ? CopyState : #end initialGameState, game.framerate, game.framerate, skipSplash, game.startFullscreen));
 
-		var game:FlxGame = new FlxGame(game.width, game.height, #if COPYSTATE_ALLOWED !CopyState.checkExistingFiles() ? CopyState : #end initialGameState,
+		var bootState:Class<flixel.FlxState> = initialGameState;
+		#if COPYSTATE_ALLOWED
+		// 资源复制必须最先做，否则 FirstLaunchState 读不到语言包
+		if (!CopyState.checkExistingFiles())
+			bootState = CopyState;
+		#end
+		if (firstLaunchPending)
+		{
+			var isCopyState:Bool = false;
+			#if COPYSTATE_ALLOWED
+			isCopyState = (bootState == CopyState);
+			#end
+			if (!isCopyState)
+				bootState = FirstLaunchState;
+		}
+
+		#if android
+		// 玩家可在设置里关闭完整性提示；此时连检测都不做，避免无谓 JNI 调用。
+		// 此处尚未 loadPrefs，直接读已 bind 的 FlxG.save.data；老存档没有该键时默认开启。
+		var showIntegrityWarningRaw:Dynamic = Reflect.field(FlxG.save.data, 'showIntegrityWarning');
+		var showIntegrityWarning:Bool = (showIntegrityWarningRaw == null) ? true : (showIntegrityWarningRaw:Bool);
+
+		if (showIntegrityWarning)
+		{
+			// 包名 / 签名证书 /（可选）APK 哈希与发布版不一致时记录待显示的提示。
+			// 首次设置尚未完成时不在此时弹出：等 FirstLaunchState 保存语言后再显示；
+			// 其它情况在 postGameStart（设置与语言已加载）后再切入。
+			var integrity = AppIntegrity.check();
+			trace('[AppIntegrity] ' + AppIntegrity.summary(integrity));
+			if (!integrity.ok)
+			{
+				if (firstLaunchPending)
+					IntegrityWarningState.showAfterFirstLaunch = true;
+				else
+					IntegrityWarningState.pendingState = Type.createInstance(bootState, []);
+			}
+		}
+		#end
+
+		var game:FlxGame = new FlxGame(game.width, game.height, bootState,
 			#if (flixel < "5.0.0") game.zoom, #end game.framerate, game.framerate, skipSplash, game.startFullscreen);
 		if (ClientPrefs.data.soundTrayStyle == 'Funkin') {
 			@:privateAccess

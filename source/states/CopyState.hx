@@ -24,8 +24,12 @@ package states;
 
 #if COPYSTATE_ALLOWED
 import states.TitleState;
+import states.FirstLaunchState;
 import states.CommandLineLaunchState;
 import states.EnhancedFlixelState;
+#if android
+import states.integrity.IntegrityWarningState;
+#end
 import Main;
 import lime.utils.Assets as LimeAssets;
 import openfl.utils.Assets as OpenFLAssets;
@@ -289,6 +293,8 @@ class CopyState extends MusicBeatState
 		// 否则 ClientPrefs.data.splashMode 仍是默认值 'Kathy'，导致设置里的启动画面失效。
 		// 此处作为 FlxState 的回调运行，FlxG.sound / Controls.instance 均已就绪，loadPrefs 安全。
 		ClientPrefs.loadPrefs();
+		// 完整性提示若在此处切入，语言必须已经是玩家保存的语言。
+		Language.load();
 
 		#if MODS_ALLOWED
 		if (Main.commandLineLaunch != null)
@@ -297,26 +303,52 @@ class CopyState extends MusicBeatState
 		}
 		#end
 
+		// 首次设置必须早于任何 logo / splash；资源复制完成后直接进首次设置。
+		// 完整性提示仍由 FirstLaunchState 保存完语言后再显示。
+		var firstLaunchPending:Bool = (FlxG.save.data.flashing == null && !FirstLaunchState.leftState);
+		if (firstLaunchPending)
+		{
+			FlxTransitionableState.skipNextTransIn = false;
+			FlxTransitionableState.skipNextTransOut = false;
+			MusicBeatState.switchState(new FirstLaunchState());
+			return;
+		}
+
 		// 开屏画面跟随设置中的 splashMode（上面已 loadPrefs 加载最新值）。
 		// 命令行直启时，由对应的开屏结束态(LogoState / TitleState / EnhancedFlixelState)负责跳转进歌。
 		var splashMode:String = ClientPrefs.data.splashMode;
+		var nextState:Class<flixel.FlxState> = null;
 		switch (splashMode)
 		{
 			case 'Flixel', 'None':
 				// 拷贝流程无法再显示 Flixel 自带 splash，直接进入标题（标题会按命令行参数重定向）
 				#if MODS_ALLOWED
 				if (Main.commandLineLaunch != null)
-				{
-					MusicBeatState.switchState(new CommandLineLaunchState());
-					return;
-				}
+					nextState = CommandLineLaunchState;
+				else
+					nextState = TitleState;
+				#else
+				nextState = TitleState;
 				#end
-				MusicBeatState.switchState(new TitleState());
 			case 'Flixel+':
-				MusicBeatState.switchState(new EnhancedFlixelState());
+				nextState = EnhancedFlixelState;
 			default: // 'Kathy'
-				MusicBeatState.switchState(new LogoState());
+				nextState = LogoState;
 		}
+
+		#if android
+		// 资源复制完成后再弹完整性提示，避免打断复制流程
+		if (IntegrityWarningState.pendingState != null)
+		{
+			IntegrityWarningState.pendingState = Type.createInstance(nextState, []);
+			FlxTransitionableState.skipNextTransIn = false;
+			FlxTransitionableState.skipNextTransOut = false;
+			MusicBeatState.switchState(new IntegrityWarningState(null));
+			return;
+		}
+		#end
+
+		MusicBeatState.switchState(Type.createInstance(nextState, []));
 	}
 
 	public static function checkExistingFiles():Bool

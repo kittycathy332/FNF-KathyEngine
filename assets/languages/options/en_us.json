@@ -294,6 +294,8 @@
     "max_hold_covers_desc": "Maximum number of hold cover effects that can exist at once. Only works when Hold Cover Limit is ON.",
     "loading_threads_desc": "Number of threads used to preload assets when entering a song (1 = single-threaded; higher = more parallel loading but uses more memory).",
     "script_asset_preload_desc": "Scan Lua / HScript files for literal image, sound and character references when loading a song, then preload them on worker threads. Disable if a mod's scripts behave unexpectedly.",
+    "show_integrity_warning": "Show Integrity Warning",
+    "show_integrity_warning_desc": "Android only. Checks the package name and signing info at startup, and shows a notice if they differ from the official release. Enabled by default; changes take effect on the next launch.",
     "cpu_schedule_mode": "CPU Scheduling Mode",
     "cpu_schedule_mode_desc": "Android only. Raising priority makes the game thread less likely to be scheduled on slower cores.\nBig/mid core pinning further favors performance cores for the game thread, while keeping loading and other background tasks off the strongest core to reduce contention.\nIncreases heat and power use; results vary by device.",
     "cpu_schedule_mode_off": "Do Not Intervene",

@@ -132,10 +132,11 @@ class TitleState extends MusicBeatState
 		if((FlxG.save.data.flashing == null)) {
 			if (!FirstLaunchState.leftState)
 		{
-    		controls.isInSubstate = false;
-    		FlxTransitionableState.skipNextTransIn = true;
-    		FlxTransitionableState.skipNextTransOut = true;
-    		MusicBeatState.switchState(new FirstLaunchState());
+			controls.isInSubstate = false;
+			// 保留项目标准淡出/淡入转场，首次设置界面不应瞬间出现
+			FlxTransitionableState.skipNextTransIn = false;
+			FlxTransitionableState.skipNextTransOut = false;
+			MusicBeatState.switchState(new FirstLaunchState());
 		}
 		else
 			startIntro();

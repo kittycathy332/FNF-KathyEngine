@@ -288,6 +288,8 @@
     "max_hold_covers_desc": "可同時顯示的長條光效最大數量\n僅在開啟長條光效數量限制時生效。",
     "loading_threads_desc": "進入歌曲時資源預加載所用的線程數\n1=單線程，越高加載越並行但更佔內存",
     "script_asset_preload_desc": "載入時掃描 Lua / HScript 腳本中的圖片、聲音、角色字面量，並交給載入執行緒預加載。若某些模組腳本因此異常可關閉。",
+    "show_integrity_warning": "顯示完整性提示",
+    "show_integrity_warning_desc": "僅 Android 生效。啟動時會核對包名與簽章資訊，發現與官方發佈版本不一致時顯示提示。預設開啟，修改後下次啟動生效。",
     "cpu_schedule_mode": "CPU 調度模式",
     "cpu_schedule_mode_desc": "僅 Android 生效。提升優先順序可減少主執行緒被調度到低效核心的機會。\n中大核心綁定會進一步讓主執行緒優先使用效能核心，同時讓載入等背景任務避開最強的核心，減少爭搶。\n會增加發熱與耗電，實際效果因裝置而異。",
     "cpu_schedule_mode_off": "不干預",

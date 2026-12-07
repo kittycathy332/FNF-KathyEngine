@@ -131,6 +131,14 @@ class SystemWindowSettingsSubState extends BaseOptionsMenu
 
 		var option: Option;
 
+		#if android
+		// Android 包完整性提示：检测包名/签名变化，默认开启
+		option = new Option(Language.get('show_integrity_warning'),
+			Language.get('show_integrity_warning_desc'),
+			'showIntegrityWarning',
+			BOOL);
+		addOption(option);
+		#end
 
 
 

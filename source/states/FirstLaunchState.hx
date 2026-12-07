@@ -9,6 +9,10 @@ import flixel.group.FlxSpriteGroup;
 import flixel.effects.FlxFlicker;
 import backend.Language;
 import backend.ClientPrefs;
+import Main;
+#if android
+import states.integrity.IntegrityWarningState;
+#end
 import flixel.tweens.FlxTween;
 import flixel.tweens.FlxEase;
 import flixel.FlxG;
@@ -565,8 +569,9 @@ class FirstLaunchState extends MusicBeatState
         ClientPrefs.saveSettings();
         
         leftState = true;
-        FlxTransitionableState.skipNextTransIn = true;
-        FlxTransitionableState.skipNextTransOut = true;
+        // 淡出动画由本状态自己播放；目标状态的淡入交给 MusicBeatState.create()
+        FlxTransitionableState.skipNextTransIn = false;
+        FlxTransitionableState.skipNextTransOut = false;
         
         // 加载语言
         Language.load();
@@ -593,9 +598,23 @@ class FirstLaunchState extends MusicBeatState
         // 渐隐闪光效果精灵
         FlxTween.tween(flashSprite, {alpha: 0}, fadeDuration * 0.5, {ease: FlxEase.quadIn});
         
-        // 切换到标题界面
+        // 首次设置保存完、语言已加载：先按保存的 splashMode 算出真正的目标状态，
+        // 完整性提示插在它前面；提示确认后再进入 logo / splash。
+        var target:flixel.FlxState = Main.createPostFirstLaunchState();
         new FlxTimer().start(fadeDuration, function(tmr:FlxTimer) {
-            MusicBeatState.switchState(new TitleState());
+            #if android
+            if (IntegrityWarningState.showAfterFirstLaunch)
+            {
+                IntegrityWarningState.showAfterFirstLaunch = false;
+                IntegrityWarningState.pendingState = target;
+                FlxTransitionableState.skipNextTransIn = false;
+                FlxTransitionableState.skipNextTransOut = false;
+                MusicBeatState.switchState(new IntegrityWarningState(null));
+                return;
+            }
+            #end
+            // 本状态已自行淡出，这里直接切；目标状态仍会走标准淡入
+            FlxG.switchState(target);
         });
     }
 

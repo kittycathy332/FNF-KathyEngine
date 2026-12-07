@@ -4,6 +4,10 @@ import android.app.Activity;
 import android.content.ContentResolver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
+import android.content.pm.PackageManager;
+import android.content.pm.Signature;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.net.Uri;
@@ -15,8 +19,10 @@ import android.widget.Toast;
 import org.libsdl.app.SDLActivity;
 
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
+import java.security.MessageDigest;
 
 /**
  * KathyEngine 原生能力桥接（无 Extension 依赖，直接挂在 app 模块）。
@@ -631,5 +637,126 @@ public class MobileBridge {
 				if (previous != null) previous.uncaughtException(thread, throwable);
 			}
 		});
+	}
+
+	// ------------------------------------------------------------------
+	// 应用完整性检测（包名 / 签名证书 / APK 文件哈希）
+	// ------------------------------------------------------------------
+
+	private static final char[] HEX_DIGITS = "0123456789ABCDEF".toCharArray();
+
+	private static String toHex(byte[] bytes) {
+		if (bytes == null) return "";
+		char[] out = new char[bytes.length * 2];
+		for (int i = 0; i < bytes.length; i++) {
+			int v = bytes[i] & 0xFF;
+			out[i * 2] = HEX_DIGITS[v >>> 4];
+			out[i * 2 + 1] = HEX_DIGITS[v & 0x0F];
+		}
+		return new String(out);
+	}
+
+	private static String sha256Hex(byte[] data) {
+		try {
+			return toHex(MessageDigest.getInstance("SHA-256").digest(data));
+		} catch (Throwable t) {
+			return "";
+		}
+	}
+
+	/** 当前安装包的签名证书 SHA-256（多个签名者用 ':' 分隔）。 */
+	public static String getSigningCertSha256() {
+		Context c = ctx();
+		if (c == null) return "";
+		try {
+			PackageManager pm = c.getPackageManager();
+			PackageInfo pi = pm.getPackageInfo(c.getPackageName(), PackageManager.GET_SIGNATURES);
+			Signature[] sigs = pi.signatures;
+			if (sigs == null || sigs.length == 0) return "";
+			StringBuilder sb = new StringBuilder();
+			for (Signature s : sigs) {
+				String h = sha256Hex(s.toByteArray());
+				if (h.length() == 0) return "";
+				if (sb.length() > 0) sb.append(':');
+				sb.append(h);
+			}
+			return sb.toString();
+		} catch (Throwable t) {
+			return "";
+		}
+	}
+
+	/**
+	 * 已安装 APK（含 split APK）的整体 SHA-256。
+	 * 注意：Android 安装时已按签名校验整包，常规重打包无需此步；
+	 * 它主要用于「同一签名私钥下内容被替换」的场景，且每次构建后需更新期望值。
+	 */
+	public static String getApkSha256() {
+		Context c = ctx();
+		if (c == null) return "";
+		FileInputStream in = null;
+		try {
+			ApplicationInfo ai = c.getApplicationInfo();
+			MessageDigest md = MessageDigest.getInstance("SHA-256");
+			byte[] buf = new byte[65536];
+			String[] paths = ai.splitSourceDirs == null
+				? new String[] { ai.sourceDir }
+				: new String[ai.splitSourceDirs.length + 1];
+			if (ai.splitSourceDirs != null) {
+				paths[0] = ai.sourceDir;
+				System.arraycopy(ai.splitSourceDirs, 0, paths, 1, ai.splitSourceDirs.length);
+			}
+			for (String path : paths) {
+				if (path == null) continue;
+				in = new FileInputStream(path);
+				int n;
+				while ((n = in.read(buf)) > 0) md.update(buf, 0, n);
+				in.close();
+				in = null;
+			}
+			return toHex(md.digest());
+		} catch (Throwable t) {
+			return "";
+		} finally {
+			if (in != null) {
+				try { in.close(); } catch (Throwable ignored) {}
+			}
+		}
+	}
+
+	/** Manifest 里的 android:debuggable 标志（调试包会置位）。 */
+	public static boolean isDebuggable() {
+		Context c = ctx();
+		if (c == null) return false;
+		try {
+			return (c.getApplicationInfo().flags & ApplicationInfo.FLAG_DEBUGGABLE) != 0;
+		} catch (Throwable t) {
+			return false;
+		}
+	}
+
+	/** 安装来源包名（系统商店 / 未知来源时可能为空）。 */
+	public static String getInstallerPackageName() {
+		Context c = ctx();
+		if (c == null) return "";
+		try {
+			String installer = c.getPackageManager().getInstallerPackageName(c.getPackageName());
+			return installer == null ? "" : installer;
+		} catch (Throwable t) {
+			return "";
+		}
+	}
+
+	/**
+	 * 一次性返回完整性快照，减少 JNI 往返。
+	 * 字段顺序：包名 \n 签名证书SHA256 \n APK哈希 \n 是否可调试(1/0) \n 安装来源
+	 * computeApkHash=false 时不读 APK 文件，避免默认配置下的启动开销。
+	 */
+	public static String getIntegritySnapshot(boolean computeApkHash) {
+		return getPackageName() + "\n"
+			+ getSigningCertSha256() + "\n"
+			+ (computeApkHash ? getApkSha256() : "") + "\n"
+			+ (isDebuggable() ? "1" : "0") + "\n"
+			+ getInstallerPackageName();
 	}
 }

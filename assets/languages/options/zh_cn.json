@@ -296,6 +296,8 @@
     "max_hold_covers_desc": "可同时显示的 Hold Cover 最大数量\n仅在开启长条光效数量限制时生效。",
     "loading_threads_desc": "进入歌曲时资源预加载所用的线程数\n1=单线程，越高加载越并行但更占内存",
     "script_asset_preload_desc": "加载时扫描 Lua / HScript 脚本中的图片、声音、角色字面量，并交给加载线程预加载。若某些模组脚本因此异常可关闭。",
+    "show_integrity_warning": "显示完整性提示",
+    "show_integrity_warning_desc": "仅 Android 生效。启动时会核对包名和签名信息，发现与官方发布版本不一致时显示提示。默认开启，修改后下次启动生效。",
     "cpu_schedule_mode": "CPU 调度模式",
     "cpu_schedule_mode_desc": "仅 Android 生效。提升优先级可减少主线程被调度到低效核心的机会。\n中大核绑定会进一步让主线程优先使用性能核心，同时把加载等后台任务避开最强的核心，减少争抢。\n会增加发热和耗电，实际效果因设备而异。",
     "cpu_schedule_mode_off": "不干预",
