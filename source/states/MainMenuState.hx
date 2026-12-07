@@ -80,6 +80,10 @@ class MainMenuState extends MusicBeatState
 	var midiButtonBg:FlxSprite;
 	var midiButtonText:FlxText;
 
+	// 通用音频播放器入口（MIDI 按钮正下方）
+	var audioButtonBg:FlxSprite;
+	var audioButtonText:FlxText;
+
 	// 从标题界面带入的初始缩放（切换那一刻由 TitleState 置为 1.3）；主界面创建后从该值缓回 1，实现放大转场
 	public static var inputZoom:Float = 1;
 	private var menuBeatTransitioning:Bool = false; // 是否在执行确认转场中（用于屏蔽每拍缩放）
@@ -182,6 +186,7 @@ class MainMenuState extends MusicBeatState
 		add(fnfVer);
 
 		createMidiPlayerButton();
+		createAudioPlayerButton();
 
 		languageChangeCallback = function () {
 			if (ClientPrefs.data.windowTitlePreset != 'Psych Engine: MintRhythm Extended') return;
@@ -480,6 +485,41 @@ class MainMenuState extends MusicBeatState
 		return true;
 	}
 
+	function createAudioPlayerButton():Void
+	{
+		audioButtonBg = new FlxSprite(FlxG.width - 146, 48).makeGraphic(134, 30, 0x99000000);
+		audioButtonBg.scrollFactor.set();
+		add(audioButtonBg);
+
+		audioButtonText = new FlxText(audioButtonBg.x, audioButtonBg.y + 6, 134, 'Audio Player', 16);
+		audioButtonText.setFormat(Paths.font('vcr.ttf'), 16, FlxColor.WHITE, CENTER, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
+		audioButtonText.scrollFactor.set();
+		add(audioButtonText);
+	}
+
+	function handleAudioButtonClick():Bool
+	{
+		if (audioButtonBg == null)
+			return false;
+
+		var hit:Bool = false;
+		#if desktop
+		hit = FlxG.mouse.justPressed && FlxG.mouse.overlaps(audioButtonBg, FlxG.camera);
+		#else
+		hit = TouchUtil.justPressed && TouchUtil.overlaps(audioButtonBg, FlxG.camera);
+		#end
+		if (!hit)
+			return false;
+
+		selectedSomethin = true;
+		audioButtonBg = null;
+		audioButtonText = null;
+
+		FlxG.sound.play(Paths.sound('confirmMenu'));
+		transitionWithZoom(new AudioPlayerState());
+		return true;
+	}
+
 	override function update(elapsed:Float)
 	{
 		if (FlxG.sound.music != null)
@@ -490,8 +530,10 @@ class MainMenuState extends MusicBeatState
 
 		if (!selectedSomethin)
 		{
-			// 右上角 MIDI 按钮优先于菜单项点击（legacy 模式下任意点击都会触发 menu accept）
+			// 右上角播放器按钮优先于菜单项点击（legacy 模式下任意点击都会触发 menu accept）
 			if (handleMidiButtonClick())
+				return;
+			if (handleAudioButtonClick())
 				return;
 
 			#if desktop

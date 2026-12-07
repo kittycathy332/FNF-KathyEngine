@@ -216,6 +216,31 @@ class MobileUtil
 	}
 
 	/**
+	 *  音频播放器专用：把 SAF URI 指向的文件流式复制到应用缓存目录，返回绝对路径。
+	 *  不经过 Base64，没有 16MB 上限；失败返回 null，具体原因见 getLastAudioCopyError()。
+	 *  仅 Android。
+	 */
+	public static function copyUriToCache(uri:String, suggestedName:String):String
+	{
+		#if android
+		if (uri == null) return null;
+		return JNICache.createStaticMethod('com/kathyengine/mobile/MobileBridge', 'copyUriToCache', '(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;')(uri, suggestedName);
+		#else
+		return null;
+		#end
+	}
+
+	/** 最近一次 copyUriToCache 失败原因，仅 Android。 */
+	public static function getLastAudioCopyError():String
+	{
+		#if android
+		return JNICache.createStaticMethod('com/kathyengine/mobile/MobileBridge', 'getLastAudioCopyError', '()Ljava/lang/String;')();
+		#else
+		return null;
+		#end
+	}
+
+	/**
 	 *  把 SAF 里的图片用 Android 自带的解码器转成 PNG，返回缓存文件路径（失败 null）。
 	 *  用于 jpg/webp/heif 这类引擎或 lime 不一定能直接读的格式。
 	 */

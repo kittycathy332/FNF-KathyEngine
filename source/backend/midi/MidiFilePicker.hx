@@ -42,6 +42,25 @@ class MidiFilePicker
 	}
 
 	#if android
+	/**
+	 * 音频播放器专用入口（仅 Android）：走无 16MB 上限的流式复制路径，
+	 * 回调拿到的是可直接解码的本地文件路径。桌面/HTML5 直接用 pick()。
+	 *
+	 * @param onPicked (本地路径, 显示名)
+	 * @param onError  (错误原因)
+	 * @param onCancel 用户取消
+	 */
+	public static function pickAudio(?onPicked:String->String->Void, ?onCancel:Void->Void, ?onError:String->Void, ?mimeType:String = null):Bool
+	{
+		return mobile.backend.AndroidFilePicker.pickAudioFile(
+			mimeType == null ? "audio/*" : mimeType,
+			onPicked,
+			onError,
+			onCancel);
+	}
+	#end
+
+	#if android
 	static function pickAndroid(onPicked:Bytes->String->Void, onCancel:Void->Void, onError:Void->Void, mimeType:String):Bool
 	{
 		return mobile.backend.AndroidFilePicker.pickBytes(mimeType, function(bytes:Bytes, name:String)

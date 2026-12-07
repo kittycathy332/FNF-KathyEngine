@@ -145,6 +145,8 @@
 	<!--haxelib name="extension-androidtools" if="android"-->
 	<haxelib name="flxgif" version="1.0.3"/>
 	<haxelib name="flxsvg" version="1.1.0"/>
+	<!-- 多格式音频播放器：MP3/FLAC/WAV 解码（dr_libs）。仅原生 cpp，不支持 Hashlink/Neko -->
+	<haxelib name="hxdr_libs" if="cpp"/>
 	<haxelib name="haxeui-flixel"/>
 	<haxelib name="haxe-concurrent"/>
 	<haxelib name="flixel-waveform"/>

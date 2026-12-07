@@ -154,6 +154,45 @@ class AndroidFilePicker
 	}
 
 	/**
+	 * 音频播放器专用：选文件后流式复制到应用缓存，返回 (本地路径, 显示名)。
+	 * 与 pickBytes 分开：没有 16MB 上限，也不把整个文件塞进 JNI 字符串；
+	 * 取消走 onCancel，读取/复制失败走 onError(errorMsg)，不再混为一谈。
+	 * @param mimeType  Android MIME，如 audio/*
+	 * @param onPicked  (本地路径, 显示名)
+	 * @param onError   (错误原因)
+	 * @param onCancel  用户取消
+	 */
+	public static function pickAudioFile(?mimeType:String, ?onPicked:String->String->Void, ?onError:String->Void, ?onCancel:Void->Void):Bool
+	{
+		ensureInit();
+		var req:Int = nextCode();
+		_pending.set(req, function(uri:String)
+		{
+			if (uri == null)
+			{
+				if (onCancel != null) onCancel();
+				return;
+			}
+			var name:String = MobileUtil.getUriDisplayName(uri);
+			var path:String = MobileUtil.copyUriToCache(uri, name);
+			if (path == null)
+			{
+				var reason:String = MobileUtil.getLastAudioCopyError();
+				if (onError != null) onError(reason != null ? reason : 'Failed to read the selected file');
+				return;
+			}
+			if (onPicked != null) onPicked(path, name != null ? name : 'picked.audio');
+		});
+		if (!MobileUtil.openFilePicker(req, mimeType))
+		{
+			_pending.remove(req);
+			if (onError != null) onError('Could not open file picker');
+			return false;
+		}
+		return true;
+	}
+
+	/**
 	 * 另存为单文件：系统文件管理器选位置+文件名，回调里把 text 写入。
 	 * @param fileName 建议文件名
 	 * @param mimeType MIME

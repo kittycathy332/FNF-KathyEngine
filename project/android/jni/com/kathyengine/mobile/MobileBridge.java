@@ -371,6 +371,76 @@ public class MobileBridge {
 	}
 
 	/**
+	 * 音频播放器专用：把 SAF URI 指向的文件流式复制到应用缓存目录，返回绝对路径。
+	 * 与 readUriBytesBase64 分开：不设 16MB 上限、不走 Base64/JNI 字符串，
+	 * 大音频文件也不会撑爆 JNI。失败原因写在 lastAudioCopyError，
+	 * Haxe 侧用 getLastAudioCopyError() 取，从而区分「取消」和「读取失败」。
+	 */
+	private static String lastAudioCopyError = null;
+
+	public static String getLastAudioCopyError() {
+		return lastAudioCopyError;
+	}
+
+	public static String copyUriToCache(String uriString, String suggestedName) {
+		lastAudioCopyError = null;
+		if (uriString == null) {
+			lastAudioCopyError = "No file selected";
+			return null;
+		}
+		Context c = ctx();
+		if (c == null) {
+			lastAudioCopyError = "App context unavailable";
+			return null;
+		}
+		InputStream in = null;
+		java.io.OutputStream out = null;
+		try {
+			ContentResolver cr = c.getContentResolver();
+			Uri uri = Uri.parse(uriString);
+			in = cr.openInputStream(uri);
+			if (in == null) {
+				lastAudioCopyError = "Cannot open the selected file";
+				return null;
+			}
+			String safe = suggestedName == null ? "audio" : suggestedName.replaceAll("[^A-Za-z0-9._-]", "_");
+			if (safe.length() == 0) safe = "audio";
+			File dest = new File(c.getCacheDir(), "aud_" + System.currentTimeMillis() + "_" + safe);
+			out = new java.io.FileOutputStream(dest);
+			byte[] buf = new byte[16384];
+			int len;
+			long total = 0;
+			while ((len = in.read(buf)) > 0) {
+				out.write(buf, 0, len);
+				total += len;
+			}
+			out.flush();
+			if (total == 0) {
+				lastAudioCopyError = "Selected file is empty";
+				dest.delete();
+				return null;
+			}
+			return dest.getAbsolutePath();
+		} catch (SecurityException e) {
+			lastAudioCopyError = "Permission denied reading the file";
+			return null;
+		} catch (java.io.IOException e) {
+			lastAudioCopyError = "Read failed: " + e.getMessage();
+			return null;
+		} catch (Exception e) {
+			lastAudioCopyError = "Read failed: " + e;
+			return null;
+		} finally {
+			if (out != null) {
+				try { out.close(); } catch (Exception ignored) {}
+			}
+			if (in != null) {
+				try { in.close(); } catch (Exception ignored) {}
+			}
+		}
+	}
+
+	/**
 	 * 把 SAF 里选中的图片解码后重新编码成 PNG，写到应用缓存目录，返回文件绝对路径。
 	 * 走 Android 自己的 BitmapFactory，能处理 jpg/webp/heif 等 lime 不一定支持的格式；
 	 * Haxe 侧按路径读字节后自行删除。
