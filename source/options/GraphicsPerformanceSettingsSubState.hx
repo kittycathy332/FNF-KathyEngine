@@ -89,11 +89,6 @@ class GraphicsPerformanceSettingsSubState extends BaseOptionsMenu
 
 
 	// PERCENT 类型设置
-		option = new Option(Language.get('instant_resolve_expired_notes'),
-			Language.get("instant_resolve_expired_desc"),
-			'instantResolveExpired',
-			BOOL);
-		addOption(option);
 		option = new Option(Language.get('disable_per_note_scripts'),
 			Language.get("disable_note_lua_desc"),
 			'disableNoteLua',
@@ -238,6 +233,17 @@ class GraphicsPerformanceSettingsSubState extends BaseOptionsMenu
 		option.changeValue = 5;
 		option.decimals = 0;
 		addOption(option);
+			option = new Option(Language.get('spam_chart_mode'),
+				Language.get("spam_chart_mode_desc"),
+				'spamChartMode',
+				STRING,
+				['OFF', 'AUTO', 'ON']);
+			option.valueLocalizations = [
+				'OFF' => Language.get('spam_chart_mode_off'),
+				'AUTO' => Language.get('spam_chart_mode_auto'),
+				'ON' => Language.get('spam_chart_mode_on')
+			];
+			addOption(option);
 			option = new Option(Language.get('max_splashes'),
 				Language.get("max_splashes_desc"),
 				'splashLimit',

@@ -86,8 +86,13 @@ class ExtraKeysHandler
         var m:Int = Std.int(Math.min(Math.max(mania, data.minKeys), data.maxKeys));
         var mode:EKManiaMode = data.keys[m];
         if (mode == null || mode.notes == null || mode.notes.length == 0) return noteData;
+        // Haxe 负数取模仍为负，mode.notes[负索引] 在 hxcpp 上是原生越界访问 → SEH。
         var lane:Int = Std.int(noteData % mode.notes.length);
-        return mode.notes[lane];
+        if (lane < 0) lane += mode.notes.length;
+        var mapped:Int = mode.notes[lane];
+        // EK 配置里的映射值本身也可能越界（改键/坏 JSON），钳制到色表范围。
+        if (mapped < 0) mapped = 0;
+        return mapped;
     }
 
     /** 便捷方法：取某列的贴图前缀（purple/blue/green/red/rombus/circle...）。 */

@@ -21,7 +21,8 @@
 ## 技术栈
 
 - 语言/引擎：Haxe + HaxeFlixel + OpenFL/Lime（HXCPP 编译安卓/Windows）
-- 现有优化机制（必须复用，不可破坏）：`_atlasCache`（带失效校验的图集缓存）、`spawnedNotes` 的 `null + animation` 双重校验、`effectiveDisableNoteLua()` 脚本激活判定、`instantResolveExpired` 过期即时结算
+- 现有优化机制（必须复用，不可破坏）：`_atlasCache`（带失效校验的图集缓存）、`spawnedNotes` 的 `null + animation` 双重校验、`effectiveDisableNoteLua()` 脚本激活判定
+- 注意：`instantResolveExpired` 过期即时结算已于 2026-12-08 移除，音符生成与 miss 判定回归 Psych 原版行为（所有音符正常入组、走原生 tooLate/miss 路径）
 - 性能开关：`ClientPrefs.data.noteOptimization`（新增，默认 true）
 
 ## 实现策略

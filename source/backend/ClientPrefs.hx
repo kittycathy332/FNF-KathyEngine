@@ -119,7 +119,9 @@ import haxe.io.BytesInput;
 
 	// ===== 低延迟 / 性能模式 =====
 	// 自动重同步：弱机卡顿时，引擎会检测音频与逻辑不同步并跳回正确位置。关闭后不会“倒带”，改由玩家手动校准。
-	public var autoResync:Bool = true;
+	// 默认禁用：看门狗判卡顿的阈值（250ms）在 SPAM 密集段必然触发，倒带只回退音频时间、不回退音符游标，
+	// 会造成每帧反复 seek 的死亡螺旋，最终主线程卡死（音频线程仍在播）。需要者可自行开启。
+	public var autoResync:Bool = false;
 	// 提前剔除已错过音符的渲染：已错过且离开屏幕（或到达极晚阈值）的音符不再参与绘制，降低 SPAM 谱渲染负担。
 	public var hideMissedNotes:Bool = true;
 
@@ -128,12 +130,14 @@ import haxe.io.BytesInput;
 	// 卡顿恢复后积压的大量音符不会在同一帧被一次性创建成几百个精灵（避免“死亡螺旋”），
 	// 而是分摊到随后的若干帧生成；音符只是延后一两帧出现，绝不会丢失。
 	public var maxNotesPerFrame:Int = 0;
-	// 过期音符即时结算：生成时若某音符早已越过 noteKillOffset（正常也必定判 miss），
-	// 直接结算而不加入渲染组、不参与逐帧绘制与物理。复用既有阈值，判定语义零偏差。
-	public var instantResolveExpired:Bool = true;
 	// 关闭逐音符脚本回调：跳过 onSpawnNote / goodNoteHit(Pre) / noteMiss / opponentNoteHit(Pre)
 	// 的 Lua/HScript 调用。密集谱下这些逐音符调用开销巨大。⚠ 会使依赖这些回调的 modchart 失效，默认关闭。
 	public var disableNoteLua:Bool = false;
+
+	// SPAM 谱面特调：OFF 完全不启用；AUTO（默认）只按整曲音符密度自动识别的 SPAM 谱启用；
+	// ON 对所有谱面强制启用。特调只影响内部实现路径：入组绕过 FlxGroup 的 O(n) 去重扫描、
+	// 判定线后才生成的音符不再渲染、漏击重复音符检查改为局部窗口。判定语义与音符数据不变。
+	public var spamChartMode:String = 'AUTO';
 
 	// ===== 综合音符性能优化总开关 =====
 	// 控制不影响对象生命周期的优化（容器 push 替代 insert(0)、PreloadedChartNote 原生 class、
@@ -807,6 +811,7 @@ class ClientPrefs {
 		defaultData.renderHideOverlay = true;
 		defaultData.renderLossless = false;
 		defaultData.renderLosslessMigrated = true; // 新存档不需要迁移
+		defaultData.autoResync = false; // 默认禁用自动倒带
 		defaultData.windowTitle = 'Kathy Engine';
 			defaultData.windowTitlePreset = 'Kathy Engine';
 		}

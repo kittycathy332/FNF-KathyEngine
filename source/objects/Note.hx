@@ -218,8 +218,12 @@ class Note extends FlxSprite
 	{
 		var arr:Array<String> = noteColArray;
 		if (arr == null || arr.length == 0) arr = colArray;
+		if (arr == null || arr.length == 0) return colArray != null && colArray.length > 0 ? colArray[0] : 'purple';
 		var idx:Int = (sideNoteData >= 0) ? sideNoteData : data;
-		return arr[idx % arr.length];
+		// Haxe 的 % 对负数返回负索引，arr[-1] 在 hxcpp 上是原生访问违规 → SEH。
+		var m:Int = idx % arr.length;
+		if (m < 0) m += arr.length;
+		return arr[m];
 	}
 
 	// LE LTS 双侧：PlayState 设置 noteColArray 后刷新本音符（及前驱长条）的动画帧与着色，使对手侧音符立即使用正确配色。
@@ -652,10 +656,15 @@ class Note extends FlxSprite
 
 	public static function initializeGlobalRGBShader(index:Int)
 	{
+		// 负/越界索引写 globalRgbShaders[index] 在 hxcpp 上是原生越界写 → hxSehException。
+		// 钳制到合法范围，异常时回退到 0（与 CustomFadeTransition 的同类防护一致）。
+		var palettes:Array<Array<FlxColor>> = (!PlayState.isPixelStage) ? ClientPrefs.data.arrowRGB : ClientPrefs.data.arrowRGBPixel;
+		if (palettes == null || palettes.length == 0) index = 0;
+		else if (index < 0 || index >= palettes.length) index = 0;
 		if(globalRgbShaders[index] == null)
 		{
 			var newRGB:RGBPalette = new RGBPalette();
-			var arr:Array<FlxColor> = (!PlayState.isPixelStage) ? ClientPrefs.data.arrowRGB[index] : ClientPrefs.data.arrowRGBPixel[index];
+			var arr:Array<FlxColor> = palettes[index];
 			
 			if (arr != null && arr.length >= 3)
 			{

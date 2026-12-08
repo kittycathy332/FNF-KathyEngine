@@ -296,12 +296,60 @@ class PlayState extends MusicBeatState
 	private inline function effectiveAutoResync():Bool return ClientPrefs.data.autoResync;
 	// 有效已错过音符剔除：用户开启 hideMissedNotes 时为真
 	private inline function effectiveHideMissed():Bool return ClientPrefs.data.hideMissedNotes;
-	// 有效过期即时结算：用户开启 instantResolveExpired 时为真
-	private inline function effectiveInstantResolve():Bool return ClientPrefs.data.instantResolveExpired;
 	// 有效关闭逐音符脚本：用户开启 disableNoteLua 时为真
 	private inline function effectiveDisableNoteLua():Bool return ClientPrefs.data.disableNoteLua;
+
+	// 有效 SPAM 特调：OFF 恒关；ON 恒开；AUTO 只看 detectSpamChart 的识别结果。
+	private inline function effectiveSpamTuning():Bool
+	{
+		var mode:String = ClientPrefs.data.spamChartMode;
+		if (mode == 'OFF') return false;
+		if (mode == 'ON') return true;
+		return spamChartModeActive;
+	}
+
+	// FlxGroup.add()/insert() 内部都会先做 members.indexOf() 去重扫描。
+	// 新生成的 Note 不可能与组中已有对象相同，SPAM 模式下直接 push 到末尾并维护 length。
+	private inline function fastAddNote(group:FlxTypedGroup<Note>, note:Note):Void
+	{
+		if (note == null) return;
+		@:privateAccess
+		{
+			if (group.maxSize > 0 && group.length >= group.maxSize) return;
+			group.members.push(note);
+			group.length = group.members.length;
+			group.onMemberAdd(note);
+		}
+	}
+
+	// 统一入组入口：SPAM 模式走快路径，其余情况完全保持原有 add/insert 语义。
+	private inline function addSpawnedNote(group:FlxTypedGroup<Note>, note:Note):Void
+	{
+		if (effectiveSpamTuning()) fastAddNote(group, note);
+		else if (ClientPrefs.data.noteOptimization) group.add(note);
+		else group.insert(0, note);
+	}
+
+	// 传统生成路径原本固定 insert(0)，非 SPAM 模式保持该顺序；SPAM 模式仍走快路径。
+	private inline function addSpawnedNoteLegacy(group:FlxTypedGroup<Note>, note:Note):Void
+	{
+		if (effectiveSpamTuning()) fastAddNote(group, note);
+		else group.insert(0, note);
+	}
+
+	// 生成积压导致音符越过 0ms 判定线才 spawn 时，保留其判定/脚本能力但不再绘制箭头。
+	private inline function hideLateSpawnedNote(note:Note):Void
+	{
+		if (effectiveSpamTuning() && note != null && Conductor.songPosition > note.strumTime)
+			note.visible = false;
+	}
 	// 本帧已新建的音符精灵计数（用于 maxNotesPerFrame 每帧生成预算），每帧生成前清零
 	private var notesSpawnedThisFrame:Int = 0;
+
+	// SPAM 谱面识别结果（由 detectSpamChart 在 generateSong 里一次性计算）
+	public static var spamChartModeActive:Bool = false;
+	public static var spamChartNps:Float = 0;
+	public static var spamChartTotalNotes:Int = 0;
 
 	public var playbackRate(default, set):Float = 1;
 
@@ -3236,6 +3284,9 @@ tempScore += '${lblScore}: ${songScore}';
 
 		var oldNote:Note = null;
 		var sectionsData:Array<SwagSection> = PlayState.SONG.notes;
+		// 无论 useOptimizedNoteLoading 选哪条路径，都先识别 SPAM，确保特调开关能独立生效。
+		detectSpamChart(sectionsData, songLength);
+		trace('[SPAM] setting=' + ClientPrefs.data.spamChartMode + ' effective=' + effectiveSpamTuning());
 		var ghostNotesCaught:Int = 0;
 		var daBpm:Float = Conductor.bpm;
 
@@ -3295,6 +3346,42 @@ tempScore += '${lblScore}: ${songScore}';
 	 * 自动检测：统计有效箭头总数（玩家+对手），除以歌曲秒数计算 notesPerSecond，达到 100 及以上返回 true
 	 * 如果 music.length 还没加载好，用最后一个箭头的 strumTime 作为估算时长
 	 */
+	// SPAM 谱面识别：只按整曲音符密度判断，不依赖具体模组。
+	// 阈值取 200 NPS，或总音符 >= 20000 且 >= 100 NPS；普通谱面不会命中。
+	private function detectSpamChart(sectionsData:Array<SwagSection>, msLen:Float):Void
+	{
+		spamChartModeActive = false;
+		spamChartNps = 0;
+		spamChartTotalNotes = 0;
+		if (sectionsData == null) return;
+
+		var totalNotes:Int = 0;
+		var lastStrumTimeMs:Float = 0;
+		for (i in 0...sectionsData.length)
+		{
+			var section:Dynamic = sectionsData[i];
+			if (section == null) continue;
+			var notesArr:Array<Dynamic> = Reflect.field(section, 'sectionNotes');
+			if (notesArr == null) continue;
+			totalNotes += notesArr.length;
+			for (j in 0...notesArr.length)
+			{
+				var noteArr:Dynamic = notesArr[j];
+				if (noteArr == null || noteArr.length < 1) continue;
+				var t:Float = Std.parseFloat(Std.string(noteArr[0]));
+				if (!Math.isNaN(t) && t > lastStrumTimeMs) lastStrumTimeMs = t;
+			}
+		}
+
+		spamChartTotalNotes = totalNotes;
+		var seconds:Float = (msLen > 0) ? msLen / 1000.0 : (lastStrumTimeMs + 2000.0) / 1000.0;
+		if (seconds <= 0) return;
+		spamChartNps = totalNotes / seconds;
+		spamChartModeActive = (spamChartNps >= 200) || (spamChartTotalNotes >= 20000 && spamChartNps >= 100);
+		trace('[SPAM] totalNotes=$spamChartTotalNotes nps=' + Math.round(spamChartNps * 10) / 10
+			+ ' active=$spamChartModeActive');
+	}
+
 	private function shouldUseOptimizedLoading(sectionsData:Array<SwagSection>, msLen:Float):Bool
 	{
 		var totalNotes:Int = 0;
@@ -5513,38 +5600,62 @@ tempScore += '${lblScore}: ${songScore}';
 					// 我们先假设 multSpeed 为 1！
 					if (noteData.strumTime - Conductor.songPosition >= time) break;
 
-					// #4 过期即时结算判定：非 sustain 且已越过 noteKillOffset 的音符稍后直接结算，不入渲染组。
-					// 优化模式下仍需构建对象以维持 sustain 的 parent/tail 引用链，故保留构建、仅省去入组与逐帧开销。
-					var instantExpire:Bool = effectiveInstantResolve() && !noteData.isSustainNote
-						&& (Conductor.songPosition - noteData.strumTime > noteKillOffset);
-
-				// #2 每帧生成预算：仅约束需要正常显示的音符；过期音符不受预算限制以便快速清空积压。
-				// sustain 段落必须一次性构建完，避免预算打断同一长按、导致后续子段引用到已销毁的 head 而崩溃。
-				if (!instantExpire && !noteData.isSustainNote && ClientPrefs.data.maxNotesPerFrame > 0
+				// 每帧生成预算：sustain 段落必须一次性构建完，避免预算打断同一长按、
+				// 导致后续子段引用到已销毁的 head。与 Psych 一致，所有音符都正常生成入组。
+				if (!noteData.isSustainNote && ClientPrefs.data.maxNotesPerFrame > 0
 					&& notesSpawnedThisFrame >= ClientPrefs.data.maxNotesPerFrame)
 					break;
 
 				// 安全读取已生成音符：spawnedNotes 中的对象可能因命中/错过而被 invalidateNote 销毁
 				// （destroy 后 animation 被置空）。若直接引用，后续音符在构造时访问已销毁的 prevNote 就会崩溃。
 				// 故读取时校验其是否仍存活，已失效的（animation 为 null）当作 null 处理。
+				// SPAM 特调：普通箭头（非 sustain）根本不需要前驱/父音符——它们只在 Note 构造里
+				// 用于写 prevNote.nextNote 和长条 scale.y 调整。这张谱 93 万音符里 sustain 仅百余个，
+				// 让海量普通箭头完全不引用 spawnedNotes，可彻底掐断"命中销毁后的前驱成野指针"链。
 				var oldNote:Note = null;
-				if(noteData.previousNoteIndex >= 0 && noteData.previousNoteIndex < notesAddedCount) {
-					var p:Note = spawnedNotes[noteData.previousNoteIndex];
-					if (p != null && p.animation != null) oldNote = p;
-				}
 				var parentNote:Note = null;
-				if(noteData.parentIndex >= 0 && noteData.parentIndex < notesAddedCount) {
-					var p:Note = spawnedNotes[noteData.parentIndex];
-					if (p != null && p.animation != null) parentNote = p;
+				if (effectiveSpamTuning() && !noteData.isSustainNote)
+				{
+					// 普通箭头：不读 spawnedNotes，直接 null
+				}
+				else
+				{
+					if(noteData.previousNoteIndex >= 0 && noteData.previousNoteIndex < notesAddedCount) {
+						try {
+							var p:Note = spawnedNotes[noteData.previousNoteIndex];
+							if (p != null && p.animation != null) oldNote = p;
+						} catch (e:Dynamic) {
+							logSpawnGuard('PREV_READ_SEH idx=' + noteData.previousNoteIndex
+								+ ' added=' + notesAddedCount + ' err=' + Std.string(e));
+							spawnedNotes[noteData.previousNoteIndex] = null;
+						}
+					}
+					if(noteData.parentIndex >= 0 && noteData.parentIndex < notesAddedCount) {
+						try {
+							var p:Note = spawnedNotes[noteData.parentIndex];
+							if (p != null && p.animation != null) parentNote = p;
+						} catch (e:Dynamic) {
+							logSpawnGuard('PARENT_READ_SEH idx=' + noteData.parentIndex
+								+ ' added=' + notesAddedCount + ' err=' + Std.string(e));
+							spawnedNotes[noteData.parentIndex] = null;
+						}
+					}
 				}
 					
 					// 创建 Note 对象，完全按照传统模式！
 					// noteData 按当前列数取模（原生 4 键下等价于原值）
-					var remappedData:Int = noteData.rawColumn % totalColumns;
-					var note:Note = spawnNote(noteData.strumTime, remappedData, oldNote, noteData.isSustainNote);
-					
-					// 设置基本属性
-					note.animSuffix = noteData.animSuffix;
+				var remappedData:Int = noteData.rawColumn % totalColumns;
+				var note:Note = spawnNote(noteData.strumTime, remappedData, oldNote, noteData.isSustainNote);
+				// 构造连续失败时 spawnNote 返回 null：跳过这一颗（按漏击处理），避免游戏彻底卡死。
+				if (note == null)
+				{
+					spawnedNotes[notesAddedCount] = null;
+					notesAddedCount++;
+					continue;
+				}
+
+				// 设置基本属性
+				note.animSuffix = noteData.animSuffix;
 					note.mustPress = noteData.rawColumn < totalColumns;
 					note.noteColumnRaw = noteData.rawColumn;
 					note.gfNote = noteData.gfNote;
@@ -5592,45 +5703,20 @@ tempScore += '${lblScore}: ${songScore}';
 					spawnedNotes[notesAddedCount] = note;
 					note.preloadIndex = notesAddedCount;
 
-				// #4 过期即时结算：越过 noteKillOffset 的音符按 miss 结算（对手方直接跳过），
-				// 不加入任何渲染组、不逐帧绘制，也不产生视觉开销（详见 instantResolveAsMiss）
-				if (instantExpire)
-				{
-					note.spawned = true;
-					note.active = note.visible = false;
-					if (note.mustPress && !note.ignoreNote && !endingSong)
-						instantResolveAsMiss(note);
-					// [OOM FIX] 过期音符结算完毕后立即销毁并解除 spawnedNotes 强引用。
-					// 否则对手方过期音符既不入渲染组、也永不被 invalidateNote 回收，会随整曲
-					// 单向累积，最终撑爆 Java 堆（崩溃点 PlayState.update:3656 的 OutOfMemoryError）。
-					// 后续循环通过 previousNoteIndex/parentIndex 引用它时已做 null + animation 校验，置空安全。
-					note.destroy();
-					spawnedNotes[notesAddedCount] = null;
-					notesAddedCount++;
-					continue;
-				}
-					
-					// 生成音符，根据 holdNoteBehind 设置调整添加顺序
-					if (ClientPrefs.data.holdNoteBehind) {
-						if (note.isSustainNote) {
-							// 如果是 hold note，添加到 holdNotes 组
-						if (ClientPrefs.data.noteOptimization) holdNotes.add(note);
-						else holdNotes.insert(0, note);
-					} else {
-						// 如果是普通 note，添加到 normalNotes 组
-						if (ClientPrefs.data.noteOptimization) normalNotes.add(note);
-						else normalNotes.insert(0, note);
-					}
+				// 生成音符，根据 holdNoteBehind 设置调整添加顺序
+				if (ClientPrefs.data.holdNoteBehind) {
+					if (note.isSustainNote) addSpawnedNote(holdNotes, note);
+					else addSpawnedNote(normalNotes, note);
 					// 同时也添加到主 notes 组，保持 modchart 兼容性
-					if (ClientPrefs.data.noteOptimization) notes.add(note);
-					else notes.insert(0, note);
+					addSpawnedNote(notes, note);
 				} else {
 					// 保持原来的行为
-					if (ClientPrefs.data.noteOptimization) notes.add(note);
-					else notes.insert(0, note);
-					}
-					note.ensureCurrentSkin(); // 按当前皮肤懒加载一次
-					note.spawned = true;
+					addSpawnedNote(notes, note);
+				}
+				note.ensureCurrentSkin(); // 按当前皮肤懒加载一次
+				note.spawned = true;
+				// SPAM 特调：每帧预算积压导致越过 0ms 判定线才生成时，保留判定但不绘制箭头
+				hideLateSpawnedNote(note);
 					trackSustainNote(note); // 两侧 sustain 都登记，供长按扫描使用
 					
 					// 调用回调（关闭逐音符脚本时跳过）
@@ -5658,18 +5744,6 @@ tempScore += '${lblScore}: ${songScore}';
 				{
 					var dunceNote:Note = unspawnNotes[0];
 
-					// #4 过期即时结算：非 sustain、无 sustain 子节点且已越过 noteKillOffset 的音符直接结算，不入渲染组
-					if (effectiveInstantResolve() && !dunceNote.isSustainNote && dunceNote.tail.length == 0
-						&& (Conductor.songPosition - dunceNote.strumTime > noteKillOffset))
-					{
-						if (dunceNote.mustPress && !dunceNote.ignoreNote && !endingSong)
-							instantResolveAsMiss(dunceNote);
-						dunceNote.active = dunceNote.visible = false;
-						dunceNote.kill();
-						unspawnNotes.splice(0, 1);
-						continue;
-					}
-
 					// #2 每帧生成预算：达到上限则本帧停止生成，剩余音符延后到下一帧（音符不会丢失）
 					if (ClientPrefs.data.maxNotesPerFrame > 0
 						&& notesSpawnedThisFrame >= ClientPrefs.data.maxNotesPerFrame)
@@ -5677,22 +5751,19 @@ tempScore += '${lblScore}: ${songScore}';
 
 					// 根据 holdNoteBehind 设置调整添加顺序
 					if (ClientPrefs.data.holdNoteBehind) {
-						if (dunceNote.isSustainNote) {
-							// 如果是 hold note，添加到 holdNotes 组
-							holdNotes.insert(0, dunceNote);
-						} else {
-							// 如果是普通 note，添加到 normalNotes 组
-							normalNotes.insert(0, dunceNote);
-						}
-					// 同时也添加到主 notes 组，保持 modchart 兼容性
-					notes.insert(0, dunceNote);
-				} else {
-					// 保持原来的行为
-					notes.insert(0, dunceNote);
-				}
+						if (dunceNote.isSustainNote) addSpawnedNoteLegacy(holdNotes, dunceNote);
+						else addSpawnedNoteLegacy(normalNotes, dunceNote);
+						// 同时也添加到主 notes 组，保持 modchart 兼容性
+						addSpawnedNoteLegacy(notes, dunceNote);
+					} else {
+						// 保持原来的行为
+						addSpawnedNoteLegacy(notes, dunceNote);
+					}
 				dunceNote.preloadIndex = noteSpawnSeq++;
 				dunceNote.ensureCurrentSkin(); // 按当前皮肤懒加载一次
 				dunceNote.spawned = true;
+				// SPAM 特调：每帧预算积压导致越过 0ms 判定线才生成时，保留判定但不绘制箭头
+				hideLateSpawnedNote(dunceNote);
 				trackSustainNote(dunceNote); // 两侧 sustain 都登记，供长按扫描使用
 
 
@@ -8294,6 +8365,30 @@ tempScore += '${lblScore}: ${songScore}';
 					keyReleased(i);
 	}
 
+	// SPAM 模式：重复音符只在生成序号附近查找。同刻同列的音符在预加载数组里相邻，
+	// 无需每次漏击都 forEachAlive 扫整个 notes 数组。判定条件与原版逐字一致。
+	private function invalidateDuplicateNotesFast(daNote:Note):Void
+	{
+		if (!isPlayerNote(daNote)) return;
+		var idx:Int = daNote.preloadIndex;
+		if (idx < 0 || idx >= spawnedNotes.length) return;
+
+		var start:Int = idx - 256;
+		if (start < 0) start = 0;
+		var end:Int = idx + 256;
+		if (end > spawnedNotes.length) end = spawnedNotes.length;
+
+		for (i in start...end)
+		{
+			var note:Note = spawnedNotes[i];
+			if (note == null || note == daNote || !note.exists) continue;
+			if (daNote.noteData == note.noteData
+				&& daNote.isSustainNote == note.isSustainNote
+				&& Math.abs(daNote.strumTime - note.strumTime) < 1)
+				invalidateNote(note);
+		}
+	}
+
 	function noteMiss(daNote:Note):Void { //You didn't hit the key and let it go offscreen, also used by Hurt Notes
 		// 记录回放数据（仅在非回放模式下）
 		if(!isReplaying && isPlayerNote(daNote) && !daNote.isSustainNote)
@@ -8309,10 +8404,13 @@ tempScore += '${lblScore}: ${songScore}';
 		}
 		
 		//Dupe note remove
-		notes.forEachAlive(function(note:Note) {
-			if (daNote != note && isPlayerNote(daNote) && daNote.noteData == note.noteData && daNote.isSustainNote == note.isSustainNote && Math.abs(daNote.strumTime - note.strumTime) < 1)
-				invalidateNote(note);
-		});
+		if (effectiveSpamTuning() && daNote.preloadIndex >= 0 && daNote.preloadIndex < spawnedNotes.length)
+			invalidateDuplicateNotesFast(daNote);
+		else
+			notes.forEachAlive(function(note:Note) {
+				if (daNote != note && isPlayerNote(daNote) && daNote.noteData == note.noteData && daNote.isSustainNote == note.isSustainNote && Math.abs(daNote.strumTime - note.strumTime) < 1)
+					invalidateNote(note);
+			});
 
 		noteMissCommon(daNote.noteData, daNote);
 		stagesFunc(function(stage:BaseStage) stage.noteMiss(daNote));
@@ -9067,67 +9165,103 @@ tempScore += '${lblScore}: ${songScore}';
 	 * ⚠ 注意：池化仅在玩家显式开启 notePooling 时生效，因为引擎无法自动判断脚本是否依赖音符对象的
 	 *   持久引用（effectiveDisableNoteLua 语义为“是否禁用脚本”，与“是否激活”相反，不能作为退化依据）。
 	 */
+	// 记录 spawnNote 参数异常到 logs/spawn_guard.txt。只在检测到异常时写，不刷屏。
+	private static var spawnGuardMemLogged:Bool = false;
+	private static function logSpawnGuard(msg:String):Void
+	{
+		#if sys
+		try
+		{
+			var dir:String = Sys.getCwd() + 'logs/';
+			if (!sys.FileSystem.exists(dir)) sys.FileSystem.createDirectory(dir);
+			var f = sys.io.File.append(dir + 'spawn_guard.txt', false);
+			#if cpp
+			// 只在首次异常附一次内存快照：MEM_INFO_USAGE=上次 GC 后用量，RESERVED=已向系统预留量。
+			// 用于区分"堆耗尽(usage 接近 reserved)"与"对象损坏但内存充足"。
+			var memTag:String = '';
+			if (!spawnGuardMemLogged)
+			{
+				spawnGuardMemLogged = true;
+				try {
+					var usage = cpp.vm.Gc.memInfo64(cpp.vm.Gc.MEM_INFO_USAGE);
+					var reserved = cpp.vm.Gc.memInfo64(cpp.vm.Gc.MEM_INFO_RESERVED);
+					memTag = ' MEM usage=' + Math.round(usage / 1048576) + 'MB reserved=' + Math.round(reserved / 1048576) + 'MB';
+				} catch (e:Dynamic) {}
+			}
+			f.writeString(Date.now().toString() + ' ' + msg + memTag + '\n');
+			#else
+			f.writeString(Date.now().toString() + ' ' + msg + '\n');
+			#end
+			f.close();
+		}
+		catch (e:Dynamic) {}
+		#end
+	}
+
 	public function spawnNote(strumTime:Float, noteData:Int, prevNote:Note, isSustain:Bool, ?inEditor:Bool = false):Note {
+		// SEH 防护：谱面异常列号（Haxe 负数取模仍为负）会作为数组索引写进
+		// Note 内部的 globalRgbShaders[index] / colAt()，触发原生访问违规。
+		// 这里把列号归一到 [0, totalColumns)，并拦掉 NaN 时间。正常谱面零影响。
+		var safeData:Int = noteData;
+		var cols:Int = totalColumns > 0 ? totalColumns : 4;
+		if (safeData < 0 || safeData >= cols)
+		{
+			logSpawnGuard('BAD_DATA raw=' + noteData + ' cols=' + cols
+				+ ' strum=' + strumTime + ' sus=' + isSustain
+				+ ' prev=' + (prevNote != null));
+			safeData = ((safeData % cols) + cols) % cols;
+		}
+		if (Math.isNaN(strumTime) || !Math.isFinite(strumTime))
+		{
+			logSpawnGuard('BAD_TIME strum=' + strumTime + ' data=' + safeData);
+			strumTime = Conductor.songPosition;
+		}
+
+		// 就地捕获 SEH：hxcpp 会把原生访问违规包装成 hxSehException，可用 try/catch 截获。
+		// 捕获后立即把参数写文件（不依赖崩溃处理器），再用 prevNote=null 重建让游戏继续。
+		try
+		{
+			return createNoteInstance(strumTime, safeData, prevNote, isSustain, inEditor);
+		}
+		catch (e:Dynamic)
+		{
+			logSpawnGuard('SEH_CAUGHT d=' + safeData + ' raw=' + noteData + ' sus=' + isSustain
+				+ ' strum=' + strumTime + ' prevNull=' + (prevNote == null)
+				+ ' added=' + notesAddedCount + ' err=' + Std.string(e));
+			// 若前驱是野指针，Note 构造里 prevNote.nextNote=this / scale.y 等访问都会 SEH。
+			// 传 null 退化为独立音符：判定与时间完全不变，仅长条与前驱的视觉连接可能断开。
+			try
+			{
+				return createNoteInstance(strumTime, safeData, null, isSustain, inEditor);
+			}
+			catch (e2:Dynamic)
+			{
+				// 连 null 前驱都构造失败：不是 prevNote 的问题，多半是原生分配/堆损坏。
+				// 返回 null 让调用方跳过这一颗，避免整个游戏卡死；判定上这颗音符按漏击处理。
+				logSpawnGuard('SEH_RETRY_FAILED d=' + safeData + ' sus=' + isSustain
+					+ ' strum=' + strumTime + ' err=' + Std.string(e2));
+				return null;
+			}
+		}
+	}
+
+	private function createNoteInstance(strumTime:Float, safeData:Int, prevNote:Note, isSustain:Bool, inEditor:Bool):Note
+	{
 		// 仅池化普通音符：sustain 音符构造时会修改前驱普通音符的 scale.y（累积拉伸），
 		// 池化复用会导致 scale.y 错乱，且 sustain 在高密度纯箭头谱中占比极小，收益不抵风险。
 		if (ClientPrefs.data.noteOptimization && ClientPrefs.data.notePooling && !isSustain)
 		{
-			var key:String = noteData + ':false';
+			var key:String = safeData + ':false';
 			var bucket:Array<Note> = notePool.get(key);
 			if (bucket != null && bucket.length > 0)
 			{
 				var note:Note = bucket.pop();
 				note.inEditor = inEditor;
-				note.prepareForReuse(strumTime, noteData, prevNote, false);
+				note.prepareForReuse(strumTime, safeData, prevNote, false);
 				return note;
 			}
 		}
-		return new Note(strumTime, noteData, prevNote, isSustain, inEditor);
-	}
-
-	// 过期即时结算的"静默 miss"版本：把已越过 noteKillOffset、尚未 spawn 的音符按 miss 结算。
-	// 保持性能收益（不创建/不入渲染组/不逐帧绘制），但计分逻辑与正常 miss 一致：
-	// 断 combo、扣血、songMisses++、准度按 miss 逻辑（accurate 模式分子不变分母+1；complex 模式分子-1 分母+1）。
-	// 不触发任何视觉/音频副作用（角色动画、vocal 静音、评级贴图等）——音符未 spawn，玩家感知不到。
-	public function instantResolveAsMiss(note:Note):Void
-	{
-		if (note.wasGoodHit || note.ignoreNote) return;
-		note.wasGoodHit = true;
-		note.missed = true;
-
-		var lastCombo:Int = combo;
-		combo = 0;
-		if (lastCombo > 0) comboJustBroke = true;
-
-		// 血量扣减 —— 与 noteMissCommon 逻辑一致
-		var healthModel:String = ClientPrefs.getGameplaySetting('healthmodel', 'default');
-		if (healthModel == 'kade')
-			health -= 0.04 * healthLoss;
-		else if (healthModel == 'forever')
-		{
-			if (foreverMissPunish <= 0.01) foreverMissPunish = 1.0;
-			health -= 0.035 * foreverMissPunish * healthLoss;
-			foreverMissPunish += 0.075;
-		}
-		else
-		{
-			var subtract:Float = note.missHealth;
-			health -= subtract * healthLoss;
-		}
-		if (health < 0) health = 0;
-
-		// instakill 检查
-		if (instakillOnMiss) doDeathCheck(true);
-
-		songScore -= 10;
-		if (!endingSong) songMisses++;
-
-		// 准确度计算 —— 与 noteMissCommon 一致
-		// 过期音符一定是非 sustain（调用点已过滤），所以直接 +1 分母
-		if (ClientPrefs.data.accuracyMode.toLowerCase() == 'complex')
-			totalNotesHit -= 1;
-		totalPlayed++;
-		RecalculateRating(true);
+		return new Note(strumTime, safeData, prevNote, isSustain, inEditor);
 	}
 
 	public function spawnNoteSplashOnNote(note:Note) {
