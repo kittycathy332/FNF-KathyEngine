@@ -139,6 +139,16 @@ import haxe.io.BytesInput;
 	// 判定线后才生成的音符不再渲染、漏击重复音符检查改为局部窗口。判定语义与音符数据不变。
 	public var spamChartMode:String = 'AUTO';
 
+	// ===== 像素采样 LOD（高密度绘制降级）=====
+	// 开启后，同一（侧, 列）上到判定线屏幕距离落在同一 K 像素桶内的普通箭头只绘制一颗，
+	// 其余保留判定/命中/漏击能力，仅不参与绘制。分桶按当前帧的真实 y 计算，所以
+	// 可变流速（songSpeed / playbackRate）与逐音符变速（multSpeed）下结果依然正确；
+	// 普通密度谱面的箭头间距本就大于 K，不会被隐藏。长条始终绘制。默认开启。
+	public var notePixelLod:Bool = true;
+	// 采样间距（屏幕像素）：同一轨道上相邻可见箭头的最小间距。数值越大绘制越少、越省性能，
+	// 过大时高密度段会显得稀疏。默认 8。
+	public var notePixelLodSpacing:Int = 8;
+
 	// ===== 综合音符性能优化总开关 =====
 	// 控制不影响对象生命周期的优化（容器 push 替代 insert(0)、PreloadedChartNote 原生 class、
 	// 皮肤缓存统一清理、cos/sin 缓存、notesHitArray 改用 Timer.stamp、Lua 热路径去 indexOf）。

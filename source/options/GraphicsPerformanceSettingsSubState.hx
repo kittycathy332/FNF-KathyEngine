@@ -244,6 +244,22 @@ class GraphicsPerformanceSettingsSubState extends BaseOptionsMenu
 				'ON' => Language.get('spam_chart_mode_on')
 			];
 			addOption(option);
+			// 像素采样 LOD：高密度段同列每 K 屏幕像素只绘制一颗普通箭头（判定不受影响）
+			option = new Option(Language.get('note_pixel_lod'),
+				Language.get("note_pixel_lod_desc"),
+				'notePixelLod',
+				BOOL);
+			addOption(option);
+			option = new Option(Language.get('note_pixel_lod_spacing'),
+				Language.get("note_pixel_lod_spacing_desc"),
+				'notePixelLodSpacing',
+				INT);
+			option.minValue = 1;
+			option.maxValue = 32;
+			option.changeValue = 1;
+			option.decimals = 0;
+			option.displayFormat = '%v px';
+			addOption(option);
 			option = new Option(Language.get('max_splashes'),
 				Language.get("max_splashes_desc"),
 				'splashLimit',

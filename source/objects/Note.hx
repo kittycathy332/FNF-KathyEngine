@@ -120,6 +120,11 @@ class Note extends FlxSprite
 	
 	public var blockHit:Bool = false; // only works for player
 
+	// 像素采样 LOD：该音符是被采样逻辑隐藏的（而非被其他规则隐藏）。
+	// 只有此标记为 true 时，采样逻辑才会在桶空出后把它重新显示，避免覆盖
+	// 「箭头模式隐藏」「已错过剔除」「生成过晚不绘制」等其他 visible 规则。
+	public var lodHidden:Bool = false;
+
 	public var sustainLength:Float = 0;
 	public var isSustainNote:Bool = false;
 	public var noteType(default, set):String = null;
@@ -913,6 +918,7 @@ class Note extends FlxSprite
 		this.mustPress = false;
 		this.distance = 2000;
 		this.visible = true;
+		this.lodHidden = false;
 		this.active = true;
 		this.exists = true;
 		this.offsetAngle = 0;

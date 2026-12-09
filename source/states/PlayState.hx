@@ -351,6 +351,28 @@ class PlayState extends MusicBeatState
 	public static var spamChartNps:Float = 0;
 	public static var spamChartTotalNotes:Int = 0;
 
+	// ===== 像素采样 LOD 运行时状态 =====
+	// 每（侧, 列, 有符号屏幕桶）一个帧号戳：戳 == 当前帧号表示该桶本帧已有代表。
+	// 用帧号戳代替每帧清零，高密度谱下每帧可省上万次写。
+	private var noteLodStamp:Array<Int> = [];
+	private var noteLodFrame:Int = 0;
+	private var noteLodStride:Int = 0;
+	private var noteLodCols:Int = 0;
+
+	/**
+	 * 重建像素采样 LOD 的桶标记数组（仅在列数 / 桶数变化时真正分配）。
+	 * stride = 单侧桶数 * 2 + 1（有符号：判定线两侧都要能落桶）。
+	 */
+	private function ensureNoteLodBuffer(cols:Int, stride:Int):Void
+	{
+		var size:Int = cols * 2 * stride;
+		if (noteLodCols == cols && noteLodStride == stride && noteLodStamp.length == size) return;
+		noteLodCols = cols;
+		noteLodStride = stride;
+		noteLodStamp = [];
+		for (i in 0...size) noteLodStamp.push(-1);
+	}
+
 	public var playbackRate(default, set):Float = 1;
 
 	public var eventsPushed(get, never):Array<String>;
@@ -3340,6 +3362,15 @@ tempScore += '${lblScore}: ${songScore}';
 			unspawnNotes.sort(sortByTime);
 			generatedMusic = true;
 		}
+
+		// 注意：不要在这里释放 SONG.notes[].sectionNotes。
+		// 这个 SwagSong 对象不是本次游玩独占的：
+		//   · 死亡重试走 MusicBeatState.resetState()，复用同一个 PlayState.SONG；
+		//   · Freeplay 重新选曲走 Song.applyChart(_songDataCache 里的同一个对象)。
+		// 一旦在这里置空，第二局会读到空谱面，生成 0 个音符（表现为「一个箭头都没有」）。
+		// 内存只能靠「消费即释放 unspawnNotesPreloaded」和生成限流来控制。
+		trace('[Notes] optimized=' + useOptimizedLoading + ' preloaded=' + unspawnNotesPreloaded.length
+			+ ' legacy=' + unspawnNotes.length + ' spam=' + effectiveSpamTuning());
 	}
 
 	/**
@@ -5589,6 +5620,18 @@ tempScore += '${lblScore}: ${songScore}';
 			// 优化模式
 			if (notesAddedCount < unspawnNotesPreloaded.length)
 			{
+				// SPAM 特调：本帧最多「不建对象、直接结算」多少个音符。
+				// 结算只做数据记账、不创建对象，给上限是为了避免单帧循环上百万次。
+				var settleBudget:Int = 20000;
+				var settledCount:Int = 0;
+				var settledMisses:Int = 0;
+				// 每帧取一次即可（设置/识别结果不会在帧内变化），避免在逐音符循环里重复判断
+				var spamTuning:Bool = effectiveSpamTuning();
+				var chartNoteOffset:Int = ClientPrefs.data.noteOffset;
+				// SPAM 特调：单帧最多创建多少个新精灵。设置为 0（默认不限）时在 SPAM 下取 800。
+				// 若「到期就建」，1.09M NPS 的爆发段会在单帧里创建上百万个对象直接打爆堆。
+				var spawnCap:Int = ClientPrefs.data.maxNotesPerFrame;
+				if (spawnCap <= 0 && spamTuning) spawnCap = 800;
 				while (notesAddedCount < unspawnNotesPreloaded.length)
 				{
 					var noteData:PreloadedChartNote = unspawnNotesPreloaded[notesAddedCount];
@@ -5600,10 +5643,31 @@ tempScore += '${lblScore}: ${songScore}';
 					// 我们先假设 multSpeed 为 1！
 					if (noteData.strumTime - Conductor.songPosition >= time) break;
 
+				// SPAM 特调：不创建精灵、直接按结果结算的两种情况——
+				//   a) 已越过 noteKillOffset：本来就会在「Kill extremely late notes」判 Miss；
+				//   b) 本帧创建数已达 spawnCap：继续建会在单帧内创建上百万个对象。
+				// 两者都只记账、不建对象，让游标能跟上 1M+ NPS 的到期速度。
+				// （sustain 不参与：它要维持 parent/tail 引用链，数量也极少。）
+				if (spamTuning && !noteData.isSustainNote
+					&& (Conductor.songPosition - (noteData.strumTime + chartNoteOffset) > noteKillOffset
+						|| (spawnCap > 0 && notesSpawnedThisFrame >= spawnCap)))
+				{
+					if (settleBudget <= 0) break; // 预算用完：剩下的下一帧继续
+					settleBudget--;
+					settledCount++;
+					if (resolveExpiredNoteData(noteData)) settledMisses++;
+					spawnedNotes[notesAddedCount] = null;
+					// 已消费的预加载项置空，让 GC 能随歌曲推进逐步回收这 240 万个对象，
+					// 而不是整曲常驻把 hxcpp 的 2GiB block heap 顶满。
+					unspawnNotesPreloaded[notesAddedCount] = null;
+					notesAddedCount++;
+					continue;
+				}
+
 				// 每帧生成预算：sustain 段落必须一次性构建完，避免预算打断同一长按、
 				// 导致后续子段引用到已销毁的 head。与 Psych 一致，所有音符都正常生成入组。
-				if (!noteData.isSustainNote && ClientPrefs.data.maxNotesPerFrame > 0
-					&& notesSpawnedThisFrame >= ClientPrefs.data.maxNotesPerFrame)
+				if (!noteData.isSustainNote && spawnCap > 0
+					&& notesSpawnedThisFrame >= spawnCap)
 					break;
 
 				// 安全读取已生成音符：spawnedNotes 中的对象可能因命中/错过而被 invalidateNote 销毁
@@ -5650,6 +5714,7 @@ tempScore += '${lblScore}: ${songScore}';
 				if (note == null)
 				{
 					spawnedNotes[notesAddedCount] = null;
+					unspawnNotesPreloaded[notesAddedCount] = null;
 					notesAddedCount++;
 					continue;
 				}
@@ -5727,8 +5792,12 @@ tempScore += '${lblScore}: ${songScore}';
 					}
 
 					notesSpawnedThisFrame++;
+					// 已消费的预加载项置空，随歌曲推进逐步回收（见上方结算路径注释）
+					unspawnNotesPreloaded[notesAddedCount] = null;
 					notesAddedCount++;
 				}
+				// 结算集中在本帧末尾重算一次，避免每颗都 updateScore
+				if (settledCount > 0) RecalculateRating(settledMisses > 0);
 			}
 		}
 		else
@@ -5844,6 +5913,27 @@ tempScore += '${lblScore}: ${songScore}';
 						if (SONG != null)
 						{
 							var fakeCrochet:Float = (60 / SONG.bpm) * 1000;
+							// ===== 像素采样 LOD 参数（每帧一次）=====
+							// 桶按「到判定线的屏幕像素距离 / K」划分：K 是屏幕像素，世界距离乘 HUD 缩放换算。
+							// 桶固定在屏幕上，所以变速（songSpeed/playbackRate/逐音符 multSpeed）只改变音符在
+							// 桶间的流动，不改变规则本身；也不依赖 notes 的遍历顺序（正序/倒序结果一致）。
+							var lodOn:Bool = ClientPrefs.data.notePixelLod;
+							var lodK:Float = ClientPrefs.data.notePixelLodSpacing;
+							if (lodK < 1) lodK = 1; // 1px = 只在完全重叠时合并，几乎等同关闭
+							var lodZoom:Float = (camHUD != null && camHUD.zoom > 0) ? camHUD.zoom : 1;
+							var lodHalf:Int = 0;
+							var lodStride:Int = 0;
+							if (lodOn)
+							{
+								lodHalf = Std.int(Math.ceil(FlxG.height / lodK)) + 2;
+								lodStride = lodHalf * 2 + 1;
+								var lodCols:Int = totalColumns;
+								if (playerStrums != null && playerStrums.length > lodCols) lodCols = playerStrums.length;
+								if (opponentStrums != null && opponentStrums.length > lodCols) lodCols = opponentStrums.length;
+								ensureNoteLodBuffer(lodCols, lodStride);
+								noteLodFrame++;
+							}
+							var arrowsOn:Bool = arrowsModeActive();
 							var i:Int = 0;
 							while(i < notes.length)
 							{
@@ -5883,8 +5973,50 @@ tempScore += '${lblScore}: ${songScore}';
 								}
 								daNote.followStrumNote(strum, fakeCrochet, songSpeed / playbackRate);
 
+								// ===== 像素采样 LOD =====
+								// 同一（侧, 列）上落进同一 K 像素桶的普通箭头只保留一颗绘制，其余仅判定不绘制。
+								// 只改 visible：canBeHit / 命中 / 漏击 / 脚本回调全部照常。
+								// 长条不参与（避免出现没有头的尾巴）。lodHidden 仅由本逻辑置位，
+								// 因此不会被用来覆盖箭头模式、已错过剔除、生成过晚不绘制等其它隐藏规则。
+								if (lodOn && !daNote.isSustainNote && daNote.noteData >= 0 && daNote.noteData < noteLodCols)
+								{
+									var lodDist:Float = daNote.y - strum.y;
+									var lodBucket:Int = Std.int(lodDist * lodZoom / lodK) + lodHalf;
+									if (lodBucket >= 0 && lodBucket < lodStride)
+									{
+										var lodIdx:Int = ((daNote.mustPress ? 0 : noteLodCols) + daNote.noteData) * lodStride + lodBucket;
+										if (noteLodStamp[lodIdx] != noteLodFrame)
+										{
+											noteLodStamp[lodIdx] = noteLodFrame;
+											if (daNote.lodHidden)
+											{
+												daNote.visible = true;
+												daNote.lodHidden = false;
+											}
+										}
+										else if (daNote.visible)
+										{
+											// 只接管「本来要画」的音符：已经被其它规则隐藏的（生成过晚、
+											// 已错过剔除等）不要标记成 lodHidden，否则桶空出后会被错误地重新显示。
+											daNote.visible = false;
+											daNote.lodHidden = true;
+										}
+									}
+									else if (daNote.visible)
+									{
+										daNote.visible = false;
+										daNote.lodHidden = true;
+									}
+								}
+								else if (daNote.lodHidden)
+								{
+									// 关闭采样 / 变成不参与采样的音符：只还原被采样隐藏的那些
+									daNote.visible = true;
+									daNote.lodHidden = false;
+								}
+
 								// Arrows 模式：CPU 侧滚动音符一并隐藏，避免与玩家同位置重叠
-								if (arrowsModeActive() && !isPlayerNote(daNote))
+								if (arrowsOn && !isPlayerNote(daNote))
 									daNote.visible = false;
 
 								if(isPlayerNote(daNote))
@@ -9157,6 +9289,53 @@ tempScore += '${lblScore}: ${songScore}';
 	}
 
 	/**
+	 * SPAM 特调：不为「生成时已过期」的音符创建精灵，直接按结果记账。
+	 *
+	 * 这些音符即使创建出来，也会在下一帧的「Kill extremely late notes」里被判 Miss，
+	 * 所以跳过创建不改变判定结果，只是不再付出对象成本（百万级爆发下这是致命的）。
+	 *
+	 * 记账范围：combo / maxCombo / 分数 / 准确率分子分母 / 血量 / 漏击数。
+	 * 不触发：角色动画、打击音、飞溅、弹窗、逐音符 Lua/HScript 回调、回放记录。
+	 * Botplay 记命中（默认按最高评级计入），玩家侧记 Miss；对手侧音符不计分。
+	 *
+	 * @return true = 记的是 Miss
+	 */
+	private function resolveExpiredNoteData(noteData:PreloadedChartNote):Bool
+	{
+		// 非玩家操作侧（对手音符）不参与计分，直接忽略
+		if (noteData.mustPress == playOpponent) return false;
+
+		// Hurt Note 即使用 Botplay 命中也会按 Miss 结算（与 goodNoteHit 的 hitCausesMiss 分支一致）
+		if (!cpuControlled || noteData.noteType == 'Hurt Note')
+		{
+			var lastCombo:Int = combo;
+			combo = 0;
+			if (lastCombo > 0) comboJustBroke = true;
+			songScore -= 10;
+			if (!endingSong) songMisses++;
+			if (ClientPrefs.data.accuracyMode.toLowerCase() == 'complex') totalNotesHit -= 1;
+			totalPlayed++;
+			health -= 0.1 * healthLoss;
+			if (health < -1) health = -1; // 百万级 miss 时不让血量掉到离谱的负数
+			return true;
+		}
+
+		combo++;
+		if (combo > maxCombo) maxCombo = combo;
+		// 与 judgeNote 的满分一致：rmPerfect 开启时是 Perfect(500)，否则 Sick(350)
+		if (ClientPrefs.data.botplayScore) songScore += ratingsData[0].score;
+		// 最高评级桶：rmPerfect 开启时是 Perfect，关闭时是 Sick，两种模式下都是索引 0
+		ratingsData[0].hits++;
+		totalNotesHit += 1;
+		totalPlayed++;
+		health += 0.02 * healthGain;
+		if (health > 2) health = 2;
+		// 注意：不往 notesHitArray 里塞时间戳。这段爆发是百万级 NPS，
+		// 塞进去会让 NPS 数组涨到上百万项、每帧过滤时反而变成新的瓶颈。
+		return false;
+	}
+
+	/**
 	 * 音符工厂：统一替代 `new Note(...)`，支持对象池复用。
 	 * - notePooling 开启（且 noteOptimization 开启）时：优先从 notePool 取同桶（noteData）普通音符
 	 *   实例并 prepareForReuse，否则 new 一个（首次构建 frames/animation，落入池中后续复用）。
@@ -9167,14 +9346,20 @@ tempScore += '${lblScore}: ${songScore}';
 	 */
 	// 记录 spawnNote 参数异常到 logs/spawn_guard.txt。只在检测到异常时写，不刷屏。
 	private static var spawnGuardMemLogged:Bool = false;
+	// 失败日志限流：堆耗尽时每一颗音符都会失败，逐条写盘会让主线程从「卡」变成「死」。
+	// 前 30 条全记，之后每 1000 条记一次，并在行首带上累计次数。
+	private static var spawnGuardLogCount:Int = 0;
 	private static function logSpawnGuard(msg:String):Void
 	{
+		spawnGuardLogCount++;
+		if (spawnGuardLogCount > 30 && spawnGuardLogCount % 1000 != 0) return;
 		#if sys
 		try
 		{
 			var dir:String = Sys.getCwd() + 'logs/';
 			if (!sys.FileSystem.exists(dir)) sys.FileSystem.createDirectory(dir);
 			var f = sys.io.File.append(dir + 'spawn_guard.txt', false);
+			var head:String = '#' + spawnGuardLogCount + ' ';
 			#if cpp
 			// 只在首次异常附一次内存快照：MEM_INFO_USAGE=上次 GC 后用量，RESERVED=已向系统预留量。
 			// 用于区分"堆耗尽(usage 接近 reserved)"与"对象损坏但内存充足"。
@@ -9188,9 +9373,9 @@ tempScore += '${lblScore}: ${songScore}';
 					memTag = ' MEM usage=' + Math.round(usage / 1048576) + 'MB reserved=' + Math.round(reserved / 1048576) + 'MB';
 				} catch (e:Dynamic) {}
 			}
-			f.writeString(Date.now().toString() + ' ' + msg + memTag + '\n');
+			f.writeString(Date.now().toString() + ' ' + head + msg + memTag + '\n');
 			#else
-			f.writeString(Date.now().toString() + ' ' + msg + '\n');
+			f.writeString(Date.now().toString() + ' ' + head + msg + '\n');
 			#end
 			f.close();
 		}
@@ -9228,6 +9413,9 @@ tempScore += '${lblScore}: ${songScore}';
 			logSpawnGuard('SEH_CAUGHT d=' + safeData + ' raw=' + noteData + ' sus=' + isSustain
 				+ ' strum=' + strumTime + ' prevNull=' + (prevNote == null)
 				+ ' added=' + notesAddedCount + ' err=' + Std.string(e));
+			// 前驱本来就是 null 还失败：不是野指针问题（多半是堆耗尽/分配失败）。
+			// 这时再重试一次只会白白再抛一次异常，直接放弃这一颗，让调用方快速跳过。
+			if (prevNote == null) return null;
 			// 若前驱是野指针，Note 构造里 prevNote.nextNote=this / scale.y 等访问都会 SEH。
 			// 传 null 退化为独立音符：判定与时间完全不变，仅长条与前驱的视觉连接可能断开。
 			try
