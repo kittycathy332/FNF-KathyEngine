@@ -125,6 +125,11 @@ class Note extends FlxSprite
 	// 「箭头模式隐藏」「已错过剔除」「生成过晚不绘制」等其他 visible 规则。
 	public var lodHidden:Bool = false;
 
+	// SPAM 特调：屏幕外裁剪标记。为 true 时跳过 FlxSprite.update（动画控制器/速度积分），
+	// 位置仍由 PlayState 主循环的 followStrumNote 每帧计算，所以进出屏幕不会有跳变。
+	// 用独立标记而不是 active=false，避免影响 alive / forEachAlive / countLiving 等既有语义。
+	public var offscreenCulled:Bool = false;
+
 	public var sustainLength:Float = 0;
 	public var isSustainNote:Bool = false;
 	public var noteType(default, set):String = null;
@@ -919,6 +924,7 @@ class Note extends FlxSprite
 		this.distance = 2000;
 		this.visible = true;
 		this.lodHidden = false;
+		this.offscreenCulled = false;
 		this.active = true;
 		this.exists = true;
 		this.offsetAngle = 0;
@@ -1203,7 +1209,10 @@ class Note extends FlxSprite
 
 	override function update(elapsed:Float) 
 	{
-		super.update(elapsed);
+		// SPAM 特调：屏幕外裁剪时跳过 FlxSprite.update（动画控制器 / 速度积分），
+		// 下面的 canBeHit / tooLate / 长条可见性都是 O(1) 比较，照常执行，
+		// 因此判定状态不会因为裁剪而停止维护。位置由 PlayState 主循环每帧计算。
+		if (!offscreenCulled) super.update(elapsed);
 
 		var earlyWindow:Float = Conductor.safeZoneOffset * earlyHitMult;
 		var lateWindow:Float = Conductor.safeZoneOffset * lateHitMult;

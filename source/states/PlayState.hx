@@ -3371,6 +3371,57 @@ tempScore += '${lblScore}: ${songScore}';
 		// 内存只能靠「消费即释放 unspawnNotesPreloaded」和生成限流来控制。
 		trace('[Notes] optimized=' + useOptimizedLoading + ' preloaded=' + unspawnNotesPreloaded.length
 			+ ' legacy=' + unspawnNotes.length + ' spam=' + effectiveSpamTuning());
+
+		// SPAM 特调：生成前瞻自适应（只改变「提前多久 new Note」，判定/谱面数据不变）。
+		// 跟随 spamChartMode：普通谱面保持原来的 2000ms，模组兼容性零变化。
+		if (effectiveSpamTuning())
+		{
+			var maxSus:Float = 0;
+			if (unspawnNotesPreloaded.length > 0)
+			{
+				for (p in unspawnNotesPreloaded)
+					if (p != null && p.sustainLength > maxSus) maxSus = p.sustainLength;
+			}
+			else
+			{
+				for (n in unspawnNotes)
+					if (n != null && n.sustainLength > maxSus) maxSus = n.sustainLength;
+			}
+			spawnTime = computeSpamSpawnTime(maxSus);
+			trace('[SPAM] spawnTime=' + Math.round(spawnTime) + 'ms (maxSustain=' + Math.round(maxSus) + 'ms)');
+		}
+	}
+
+	/**
+	 * SPAM 特调：按屏幕实际可见距离推算生成前瞻（返回值单位与 spawnTime 一致：实时毫秒）。
+	 *
+	 * 音符的屏幕位置 = 0.45 × (songPosition - strumTime) × songSpeed / playbackRate × multSpeed，
+	 * 所以「从屏幕外走进判定线」需要的谱面时间 = 屏高 / (0.45 × songSpeed / playbackRate)。
+	 * 生成条件是 strumTime - songPosition < spawnTime × playbackRate，两边换算后
+	 * playbackRate 抵消，剩 spawnTime ≈ 屏高 / (0.45 × songSpeed)。
+	 *
+	 * 三个下限（取最大值）：
+	 *   1. noteKillOffset + 2 帧 —— 保证任何「还能被命中」的音符都已经存在；
+	 *   2. 本谱最长长条 + noteKillOffset —— 长条尾段生成时父音符还没被销毁
+	 *      （correctionOffset 与 hold/holdend 动画依赖父/前驱对象）；
+	 *   3. 不超过原来的 2000ms。
+	 * 判定窗口、strumTime、列、noteType 都不参与这里的计算，因此不受影响。
+	 */
+	private function computeSpamSpawnTime(maxSustainMs:Float):Float
+	{
+		var rate:Float = Math.max(0.05, playbackRate);
+		var effSpeed:Float = Math.max(0.05, songSpeed) / rate;
+		var visibleH:Float = FlxG.height;
+		var zoom:Float = (camHUD != null && camHUD.zoom > 0) ? camHUD.zoom : 1;
+		if (zoom < 1) visibleH /= zoom; // 镜头拉远时世界可见范围更高
+		var leadSongMs:Float = (visibleH + 200) / (0.45 * effSpeed);
+		var fps:Float = Math.max(1, ClientPrefs.data.framerate);
+		var minLeadSongMs:Float = noteKillOffset + 2 * (1000 / fps) * rate;
+		var sustainLeadSongMs:Float = (maxSustainMs > 0) ? (maxSustainMs + noteKillOffset + 32) : 0;
+		var leadSong:Float = Math.max(leadSongMs, Math.max(minLeadSongMs, sustainLeadSongMs));
+		var leadReal:Float = leadSong / rate;
+		if (leadReal > 2000) leadReal = 2000;
+		return leadReal;
 	}
 
 	/**
@@ -5614,6 +5665,8 @@ tempScore += '${lblScore}: ${songScore}';
 
 		// 每帧生成预算计数清零（maxNotesPerFrame）
 		notesSpawnedThisFrame = 0;
+		// 每帧取一次（设置/识别结果不会在帧内变化）：生成限流、屏幕外裁剪、文本节流共用
+		var spamTuningFrame:Bool = effectiveSpamTuning();
 
 		if (useOptimizedLoading)
 		{
@@ -5626,12 +5679,14 @@ tempScore += '${lblScore}: ${songScore}';
 				var settledCount:Int = 0;
 				var settledMisses:Int = 0;
 				// 每帧取一次即可（设置/识别结果不会在帧内变化），避免在逐音符循环里重复判断
-				var spamTuning:Bool = effectiveSpamTuning();
+				var spamTuning:Bool = spamTuningFrame;
 				var chartNoteOffset:Int = ClientPrefs.data.noteOffset;
-				// SPAM 特调：单帧最多创建多少个新精灵。设置为 0（默认不限）时在 SPAM 下取 800。
+				// SPAM 特调：单帧最多创建多少个新精灵。设置为 0（默认不限）时在 SPAM 下取 1600。
 				// 若「到期就建」，1.09M NPS 的爆发段会在单帧里创建上百万个对象直接打爆堆。
+				// 前瞻自适应之后常驻量已大幅下降，1600 只用于让 90k+ NPS 的末段不丢箭头
+				// （80fps 下 92k NPS ≈ 1150 颗/帧，800 会漏掉约 30%）。
 				var spawnCap:Int = ClientPrefs.data.maxNotesPerFrame;
-				if (spawnCap <= 0 && spamTuning) spawnCap = 800;
+				if (spawnCap <= 0 && spamTuning) spawnCap = 1600;
 				while (notesAddedCount < unspawnNotesPreloaded.length)
 				{
 					var noteData:PreloadedChartNote = unspawnNotesPreloaded[notesAddedCount];
@@ -5934,6 +5989,10 @@ tempScore += '${lblScore}: ${songScore}';
 								noteLodFrame++;
 							}
 							var arrowsOn:Bool = arrowsModeActive();
+							// SPAM 特调：屏幕外裁剪。1.15 屏以外（含箭头半高余量）必定不可见，
+							// 这些音符只算位置、不跑 FlxSprite.update。
+							var spamCull:Bool = spamTuningFrame;
+							var cullPx:Float = FlxG.height * 1.15;
 							var i:Int = 0;
 							while(i < notes.length)
 							{
@@ -5972,6 +6031,18 @@ tempScore += '${lblScore}: ${songScore}';
 									}
 								}
 								daNote.followStrumNote(strum, fakeCrochet, songSpeed / playbackRate);
+
+								// ===== SPAM 特调：屏幕外裁剪 =====
+								// 常驻音符里 90% 以上在屏幕外，它们仍然要跑 FlxSprite.update（动画控制器）。
+								// 这里只跳过「常规更新」，位置由上面的 followStrumNote 每帧照常计算，
+								// 所以进出屏幕不会有跳变；判定/命中/漏击完全不受影响。
+								// 用独立标记而不是 active=false，保持 exists / alive / forEachAlive 语义不变。
+								if (spamCull)
+								{
+									var cullDist:Float = Math.abs(daNote.y - strum.y) * lodZoom;
+									var culled:Bool = cullDist > cullPx;
+									if (daNote.offscreenCulled != culled) daNote.offscreenCulled = culled;
+								}
 
 								// ===== 像素采样 LOD =====
 								// 同一（侧, 列）上落进同一 K 像素桶的普通箭头只保留一颗绘制，其余仅判定不绘制。
