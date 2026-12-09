@@ -498,8 +498,11 @@ class RenderEncoder
 		{
 			var src:Int = idxs[from + i];
 			var pitch:Float = (pitches != null && src < pitches.length && pitches[src] > 0.01) ? pitches[src] : 1;
+			// durs[] 和 delays[] 都是毫秒；durationSec 是秒。此前这里把兜底时长算成了
+			// 秒，后面又 /1000 写进 atrim，倒计时（durMs=-1）会被削成 0.13 秒左右，
+			// 听感就是「3/2/1/go 放到一半突然没了」。统一成毫秒后再转秒。
 			var dur:Float = durs[src];
-			if (dur <= 0) dur = Math.max(0, durationSec - delays[src] / 1000);
+			if (dur <= 0) dur = Math.max(0, durationSec * 1000 - delays[src]);
 			// label 必须紧跟第一个 filter 名，不能单独输出 [s0] 后再接逗号——
 			// 那会生成 "[s0],atrim=..." 这种空 filter，ffmpeg 报 "No such filter: ''" 并使整条音效床失败。
 			sb.add('[s' + i + ']');

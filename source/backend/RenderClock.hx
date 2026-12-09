@@ -1110,10 +1110,11 @@ class RenderClock
 		// interrupted=被对象池复用/手动打断：声音已被截断，按实际经过时间归档，
 		// 绝不能用 realDur 补尾巴——否则和紧接着的新一次播放叠成"重复播放"。
 		// 自然播完才用 realDur 兜底（FlxSound.playing 提前变 false 导致 elapsed 偏短）。
-		// elapsed 远小于真实长度(<50%) 也说明是被对象池提前 stop/复用，而非自然播完，
-		// 同样不补尾巴。真正的自然播完 elapsed 接近 realDur（如日志里 258/265ms），
-		// 只有 FlxSound.playing 提前翻假导致的"轻微偏短"（如 167 vs 267）才需要补。
-		var cutShort:Bool = (realDur > 0 && elapsed < realDur * 0.5);
+		// elapsed 远小于真实长度(<50%) 通常说明被对象池提前 stop/复用。
+		// 但离线渲染时 now 是虚拟帧时钟，渲染慢于实时会让 elapsed 显著小于真实播放时间，
+		// 此时不能据此判定截断——否则短音效会被砍成几十毫秒（日志里 38/240 的情况）。
+		// 复用已经被 scanSounds 的 curTime 回退检测覆盖，这里只在正常游玩保留该启发式。
+		var cutShort:Bool = (!active && realDur > 0 && elapsed < realDur * 0.5);
 		if (t.looped || interrupted || cutShort)
 			t.durMs = elapsed;
 		else
@@ -1274,6 +1275,12 @@ class RenderClock
 	 * [audio] sfx start/end，日志涨到几千行后，全文重写变成 O(n²)，
 	 * 表现为"越到渲染后期越卡"。这里改成 append，单次写入恒定。
 	 */
+	/** 供其它模块（如频谱分析器初始化）向本次渲染日志追加一行诊断。 */
+	public static function logDiag(s:String):Void
+	{
+		if (active) logLine(s);
+	}
+
 	static function logLine(s:String):Void
 	{
 		var line:String = DateTools.format(Date.now(), '%H:%M:%S') + ' ' + s + '\n';

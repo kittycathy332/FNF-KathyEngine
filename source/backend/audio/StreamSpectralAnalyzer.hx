@@ -1,5 +1,7 @@
 package backend.audio;
 
+import backend.Conductor;
+import backend.RenderClock;
 import flixel.FlxG;
 import funkin.vis.dsp.RecentPeakFinder;
 import funkin.vis.dsp.SpectralAnalyzer;
@@ -43,6 +45,13 @@ class StreamSpectralAnalyzer extends SpectralAnalyzer
 	var channels:Int = 2;
 	var sampleRate:Int = 44100;
 
+	// 整首解码进内存时的 PCM（渲染模式下音源被冻结，不能用播放游标取数）。
+	// 直接引用 AudioBuffer 的数据，避免为每个分析器再复制一份整曲 PCM。
+	var rawPcm:UInt8Array = null;
+	var rawChannels:Int = 2;
+	var rawSampleRate:Int = 44100;
+	var rawTotalSamples:Int = 0;
+
 	var pcm:Bytes;
 	var windowSamples:Int = 0;
 	/** pcm[0] 对应的全局采样帧（按 timeTell 估算） */
@@ -56,6 +65,25 @@ class StreamSpectralAnalyzer extends SpectralAnalyzer
 	var myVis:FFTVisualization;
 	var myBlackman:Array<Float> = [];
 	var myBarHistories:Array<RecentPeakFinder> = [];
+
+	/**
+	 * 整首解码进内存时的构造入口。渲染模式下 FlxSound 被冻结（不播放），
+	 * AudioSource 仍保有完整 PCM，可以直接按虚拟时间取窗口。
+	 */
+	public static function fromAudioBuffer(buffer:AudioBuffer, barCount:Int, maxDelta:Float = 0.01, peakHold:Int = 30):StreamSpectralAnalyzer
+	{
+		var analyzer = new StreamSpectralAnalyzer('', barCount, maxDelta, peakHold);
+		if (buffer == null || buffer.data == null || buffer.data.length <= 0) return analyzer;
+		if (buffer.bitsPerSample != 16) return analyzer; // 当前解码路径按 16-bit 交错处理
+		analyzer.rawChannels = buffer.channels > 0 ? buffer.channels : 2;
+		analyzer.rawSampleRate = buffer.sampleRate > 0 ? buffer.sampleRate : 44100;
+		analyzer.rawPcm = buffer.data;
+		analyzer.rawTotalSamples = Std.int(buffer.data.length / (analyzer.rawChannels * BYTES_PER_SAMPLE));
+		analyzer.channels = analyzer.rawChannels;
+		analyzer.sampleRate = analyzer.rawSampleRate;
+		analyzer.windowSamples = Std.int(Math.max(analyzer.sampleRate, MIN_WINDOW_SAMPLES));
+		return analyzer;
+	}
 
 	public function new(path:String, barCount:Int, maxDelta:Float = 0.01, peakHold:Int = 30)
 	{
@@ -107,26 +135,48 @@ class StreamSpectralAnalyzer extends SpectralAnalyzer
 	{
 		if (levels == null) levels = [];
 
-		if (vorbis == null || FlxG.sound.music == null)
+		// 离线渲染时 FlxSound 被冻结，不能用播放游标。虚拟时间按
+		// songPosition - Conductor.offset 映射回音轨时间（与 RenderClock 的成片时间轴一致）。
+		var virtual:Bool = RenderClock.active;
+		if ((vorbis == null && rawPcm == null) || (!virtual && FlxG.sound.music == null))
 			return ensureEmptyLevels(levels);
 
-		var timeMs:Float = FlxG.sound.music.time;
-		if (timeMs <= 0 || !FlxG.sound.music.playing)
-			return ensureEmptyLevels(levels); // 暂停/未开始：给等长 0 值，避免 Lua 取到 nil
+		var timeMs:Float = virtual ? (Conductor.songPosition - Conductor.offset) : FlxG.sound.music.time;
+		if (timeMs <= 0)
+			return ensureEmptyLevels(levels); // 倒计时/未开始：给等长 0 值
+		if (!virtual && !FlxG.sound.music.playing)
+			return ensureEmptyLevels(levels); // 暂停时正常游玩仍返回 0
 
 		ensureFft();
 
 		var target:Int = Std.int(timeMs / 1000 * sampleRate);
-		if (!ensureWindow(target, fftN))
-			return ensureEmptyLevels(levels);
+		var segment:Bytes;
 
-		var byteOffset:Int = (target - pcmStartSample) * channels * BYTES_PER_SAMPLE;
-		var wanted:Int = fftN * channels * BYTES_PER_SAMPLE;
-		var available:Int = pcmSamples * channels * BYTES_PER_SAMPLE - byteOffset;
-		if (available <= 0)
-			return ensureEmptyLevels(levels);
+		if (rawPcm != null)
+		{
+			// 整首解码：直接从 PCM 按任意时间取窗口（不依赖播放游标 / seek）
+			if (target < 0 || target >= rawTotalSamples)
+				return ensureEmptyLevels(levels);
+			var readSamples:Int = Std.int(Math.min(fftN, rawTotalSamples - target));
+			if (readSamples <= 0) return ensureEmptyLevels(levels);
+			var wantedBytes:Int = readSamples * channels * BYTES_PER_SAMPLE;
+			var baseByte:Int = target * channels * BYTES_PER_SAMPLE;
+			// 只拷贝一个 FFT 窗口，不足部分（曲尾）保持为 0
+			segment = Bytes.alloc(fftN * channels * BYTES_PER_SAMPLE);
+			for (i in 0...wantedBytes) segment.set(i, rawPcm[baseByte + i]);
+		}
+		else
+		{
+			if (!ensureWindow(target, fftN))
+				return ensureEmptyLevels(levels);
+			var byteOffset:Int = (target - pcmStartSample) * channels * BYTES_PER_SAMPLE;
+			var wanted:Int = fftN * channels * BYTES_PER_SAMPLE;
+			var available:Int = pcmSamples * channels * BYTES_PER_SAMPLE - byteOffset;
+			if (available <= 0)
+				return ensureEmptyLevels(levels);
+			segment = pcm.sub(byteOffset, Std.int(Math.min(wanted, available)));
+		}
 
-		var segment:Bytes = pcm.sub(byteOffset, Std.int(Math.min(wanted, available)));
 		var signal:Array<Float> = decodeSignal(segment);
 
 		// 与 SpectralAnalyzer 保持一致：多声道按 0.7 混合后乘 Blackman 窗
@@ -315,5 +365,6 @@ class StreamSpectralAnalyzer extends SpectralAnalyzer
 			vorbis = null;
 		}
 		pcm = null;
+		rawPcm = null;
 	}
 }

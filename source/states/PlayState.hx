@@ -712,6 +712,10 @@ class PlayState extends MusicBeatState
 	var _audioBarBuf:Array<funkin.vis.dsp.Bar> = [];
 	var _opponentBarBuf:Array<funkin.vis.dsp.Bar> = [];
 	var _playerBarBuf:Array<funkin.vis.dsp.Bar> = [];
+	// 分析器未初始化时返回等长 0 值的备用条数，避免 Lua 拿到 null 后停止更新
+	var _audioBarCount:Int = 48;
+	var _opponentBarCount:Int = 48;
+	var _playerBarCount:Int = 48;
 
 	/**
 	 * 频谱分析需要完整的 PCM（buffer.data）。流式音频只保留解码缓冲，
@@ -726,8 +730,12 @@ class PlayState extends MusicBeatState
 	}
 
 	public function initAnalyzer(barCount:Int, maxDelta:Float = 0.01, peakHold:Int = 30) {
+		_audioBarCount = barCount;
+		// 渲染模式下 freezeAudio() 的 music.pause() 会把 _channel 置空，
+		// 但 _sound / 流式登记仍在，分析器可以照常按虚拟时间取样。
+		var renderVirtual:Bool = backend.RenderClock.active;
 		@:privateAccess
-		if (FlxG.sound.music == null || FlxG.sound.music._channel == null) return;
+		if (FlxG.sound.music == null || (!renderVirtual && FlxG.sound.music._channel == null)) return;
 
 		// 重复调用时先释放旧的流式句柄，避免每 init 一次多开一个 Vorbis 文件
 		disposeAnalyzer(audioAnalyzer);
@@ -747,29 +755,46 @@ class PlayState extends MusicBeatState
 				trace('[AUDIO] stream analyzer init failed: $e');
 			}
 		}
+		else if (renderVirtual)
+		{
+			// 非流式音轨：Sound 内部仍持有完整 AudioBuffer，按虚拟时钟取样
+			try
+			{
+				@:privateAccess
+				var buffer = musicSound.__buffer;
+				if (buffer != null)
+					audioAnalyzer = backend.audio.StreamSpectralAnalyzer.fromAudioBuffer(buffer, barCount, maxDelta, peakHold);
+			}
+			catch (e:Dynamic) trace('[AUDIO] render buffer analyzer init failed: $e');
+		}
 		else
 		{
 			@:privateAccess
-			if (!canInitAnalyzer(FlxG.sound.music._channel.__audioSource)) return;
-
+			if (FlxG.sound.music._channel == null) return;
 			@:privateAccess
-			audioAnalyzer = new SpectralAnalyzer(FlxG.sound.music._channel.__audioSource, barCount, maxDelta, peakHold);
+			var source = FlxG.sound.music._channel.__audioSource;
+			if (!canInitAnalyzer(source)) return;
+			audioAnalyzer = new SpectralAnalyzer(source, barCount, maxDelta, peakHold);
 		}
 
 		#if desktop
 		if (audioAnalyzer != null) audioAnalyzer.fftN = 256;
 		#end
+		if (renderVirtual)
+			backend.RenderClock.logDiag('[spectrum] main analyzer=' + (audioAnalyzer == null ? 'NULL' : 'ok'));
 	}
 
 	public function getAudioLevels() {
-		if (audioAnalyzer == null) return null;
+		if (audioAnalyzer == null) return [for (i in 0..._audioBarCount) 0.0];
 		var levels = audioAnalyzer.getLevels(_audioBarBuf);
 		return [for (i in levels) i.value];
 	}
 
 	public function initOpponentAnalyzer(barCount:Int, maxDelta:Float = 0.01, peakHold:Int = 30) {
+		_opponentBarCount = barCount;
+		var renderVirtual:Bool = backend.RenderClock.active;
 		@:privateAccess
-		if (opponentVocals == null || opponentVocals._channel == null) return;
+		if (opponentVocals == null || (!renderVirtual && opponentVocals._channel == null)) return;
 
 		disposeAnalyzer(opponentAudioAnalyzer);
 		opponentAudioAnalyzer = null;
@@ -787,13 +812,25 @@ class PlayState extends MusicBeatState
 				trace('[AUDIO] opponent stream analyzer init failed: $e');
 			}
 		}
+		else if (renderVirtual)
+		{
+			try
+			{
+				@:privateAccess
+				var buffer = vocalSound.__buffer;
+				if (buffer != null)
+					opponentAudioAnalyzer = backend.audio.StreamSpectralAnalyzer.fromAudioBuffer(buffer, barCount, maxDelta, peakHold);
+			}
+			catch (e:Dynamic) trace('[AUDIO] render opponent buffer analyzer init failed: $e');
+		}
 		else
 		{
 			@:privateAccess
-			if (!canInitAnalyzer(opponentVocals._channel.__audioSource)) return;
-
+			if (opponentVocals._channel == null) return;
 			@:privateAccess
-			opponentAudioAnalyzer = new SpectralAnalyzer(opponentVocals._channel.__audioSource, barCount, maxDelta, peakHold);
+			var source = opponentVocals._channel.__audioSource;
+			if (!canInitAnalyzer(source)) return;
+			opponentAudioAnalyzer = new SpectralAnalyzer(source, barCount, maxDelta, peakHold);
 		}
 
 		#if desktop
@@ -802,14 +839,16 @@ class PlayState extends MusicBeatState
 	}
 
 	public function getOpponentAudioLevels() {
-		if (opponentAudioAnalyzer == null) return null;
+		if (opponentAudioAnalyzer == null) return [for (i in 0..._opponentBarCount) 0.0];
 		var levels = opponentAudioAnalyzer.getLevels(_opponentBarBuf);
 		return [for (i in levels) i.value];
 	}
 
 	public function initPlayerAnalyzer(barCount:Int, maxDelta:Float = 0.01, peakHold:Int = 30) {
+		_playerBarCount = barCount;
+		var renderVirtual:Bool = backend.RenderClock.active;
 		@:privateAccess
-		if (vocals == null || vocals._channel == null) return;
+		if (vocals == null || (!renderVirtual && vocals._channel == null)) return;
 
 		disposeAnalyzer(playerAudioAnalyzer);
 		playerAudioAnalyzer = null;
@@ -827,13 +866,25 @@ class PlayState extends MusicBeatState
 				trace('[AUDIO] player stream analyzer init failed: $e');
 			}
 		}
+		else if (renderVirtual)
+		{
+			try
+			{
+				@:privateAccess
+				var buffer = vocalSound.__buffer;
+				if (buffer != null)
+					playerAudioAnalyzer = backend.audio.StreamSpectralAnalyzer.fromAudioBuffer(buffer, barCount, maxDelta, peakHold);
+			}
+			catch (e:Dynamic) trace('[AUDIO] render player buffer analyzer init failed: $e');
+		}
 		else
 		{
 			@:privateAccess
-			if (!canInitAnalyzer(vocals._channel.__audioSource)) return;
-
+			if (vocals._channel == null) return;
 			@:privateAccess
-			playerAudioAnalyzer = new SpectralAnalyzer(vocals._channel.__audioSource, barCount, maxDelta, peakHold);
+			var source = vocals._channel.__audioSource;
+			if (!canInitAnalyzer(source)) return;
+			playerAudioAnalyzer = new SpectralAnalyzer(source, barCount, maxDelta, peakHold);
 		}
 
 		#if desktop
@@ -842,7 +893,7 @@ class PlayState extends MusicBeatState
 	}
 
 	public function getPlayerAudioLevels() {
-		if (playerAudioAnalyzer == null) return null;
+		if (playerAudioAnalyzer == null) return [for (i in 0..._playerBarCount) 0.0];
 		var levels = playerAudioAnalyzer.getLevels(_playerBarBuf);
 		return [for (i in levels) i.value];
 	}
