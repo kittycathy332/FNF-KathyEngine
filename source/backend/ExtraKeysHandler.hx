@@ -1,5 +1,7 @@
 package backend;
 
+import openfl.utils.Assets as OpenFLAssets;
+
 /**
  * Extra Keys 配置加载器（从 Psych EK 移植并适配到 KathyEngine）。
  *
@@ -38,24 +40,44 @@ class ExtraKeysHandler
     {
         trace('[EK] Loading extrakeys.json ...');
         var path:String = 'data/extrakeys.json';
-        var text:String;
+        var text:String = null;
         #if sys
-        var fsPath:String = Paths.formatToSongPath(path);
-        // 尝试 mod 目录优先
+        var loadedFromMod:Bool = false;
+        // 尝试 mod 目录优先。path 已经包含 data/，不能再套 modsJson()
+        // （那会拼成 data/data/extrakeys.json.json）。
         #if MODS_ALLOWED
-        var modPath:String = Paths.modsJson(path);
+        var modPath:String = Paths.mods() + path;
         if (FileSystem.exists(modPath)) {
-            text = File.getContent(modPath);
-        } else
+            try {
+                text = File.getContent(modPath);
+                loadedFromMod = (text != null);
+            } catch (e:Dynamic) {
+                trace('[EK] read mod file failed: $e');
+            }
+        }
         #end
-        {
-            // 打包资源
+        if (!loadedFromMod) {
+            // 资源复制完成后走文件系统
             try {
                 text = Paths.getTextFromFile(path);
             } catch (e:Dynamic) {
-                trace('[EK] FAILED to load $path, falling back to defaults. Error: $e');
-                data = ExtraKeysData.defaults();
-                return;
+                trace('[EK] filesystem read failed: $e');
+            }
+
+            // Android 首次启动时 CopyState 还没把 assets 复制到 cwd，
+            // 但 APK 内资源已经可以通过 OpenFL Assets 直接读。这里必须兜底，
+            // 否则 ClientPrefs.loadDefaultKeys() 会快照到错误的兜底键位，
+            // 设置界面的 NOTES 分组就变成空的。
+            if (text == null || text.length == 0) {
+                var bundledPath:String = Paths.getSharedPath(path);
+                try {
+                    if (OpenFLAssets.exists(bundledPath)) {
+                        text = OpenFLAssets.getText(bundledPath);
+                        trace('[EK] loaded bundled asset $bundledPath (CopyState may not have run yet).');
+                    }
+                } catch (e:Dynamic) {
+                    trace('[EK] bundled asset read failed: $e');
+                }
             }
         }
         #else
@@ -259,8 +281,13 @@ class ExtraKeysData
             mkAnim('RIGHT', 'right', 'red',    'RIGHT', 3)
         ];
 
-        // 4 键默认键位：A S W D（FlxKey keycode: 65,83,87,68）
-        d.keybinds = [[[65],[83],[87],[68]]];
+        // 4 键默认键位必须放在 mania=3（0=1K ... 3=4K），
+        // 否则 registerExtraKeysDefaults() 注册不出 3_key_*，设置界面会漏掉 4K 行。
+        // 值对齐 ClientPrefs.note_* 默认值：D/F/J/K + 方向键。
+        d.keybinds = [
+            [], [], [],
+            [[68, 37], [70, 40], [74, 38], [75, 39]]
+        ];
         return d;
     }
 }

@@ -4687,6 +4687,19 @@ tempScore += '${lblScore}: ${songScore}';
 					replayNoteDelays[action.key % laneCount].push({strumTime: action.noteTime, late: action.late});
 	}
 
+	static var FOUR_KEY_ACTIONS:Array<String> = ['note_left', 'note_down', 'note_up', 'note_right'];
+
+	/**
+	 * 4K 是基础档位，固定使用 note_*，与设置界面的固定行一一对应。
+	 * 这样老存档的 note_* 自定义值、手柄/触屏绑定都仍然生效；
+	 * 5K 及以上继续走 Extra Keys 的 "{mania}_key_{lane}"。
+	 */
+	static function keyActionForMania(mania:Int, lane:Int):String
+	{
+		if (mania == 3 && lane >= 0 && lane < 4) return FOUR_KEY_ACTIONS[lane];
+		return Std.string(mania) + '_key_' + lane;
+	}
+
 	public function applyMania(mania:Int):Void
 	{
 		if (startArrowSkin == null)
@@ -4721,7 +4734,7 @@ tempScore += '${lblScore}: ${songScore}';
 		// 按当前 mania 档位逐列填充：
 		//   colArray[i]    = 该列贴图前缀（purple/blue/green/red/rombus/circle...）
 		//   singAnimations[i] = 该列 sing 动画名（singLEFT/singDOWN/...）
-		//   keysArray[i]   = 该列输入 action 名（"{mania}_key_{i}"，对应 ClientPrefs.keyBinds）
+		//   keysArray[i]   = 该列输入 action 名（4K 固定 note_*，其它档位 "{mania}_key_{i}"）
 		var newColArray:Array<String> = [];
 		var newSingAnims:Array<String> = [];
 		var newKeysArray:Array<String> = [];
@@ -4738,7 +4751,7 @@ tempScore += '${lblScore}: ${songScore}';
 
 			newColArray.push(anim != null ? anim.note : 'purple');
 			newSingAnims.push(anim != null ? ('sing' + anim.sing) : 'singLEFT');
-			newKeysArray.push(Std.string(mania) + '_key_' + i);
+			newKeysArray.push(keyActionForMania(mania, i));
 		}
 
 		Note.colArray = newColArray;
@@ -4909,7 +4922,7 @@ tempScore += '${lblScore}: ${songScore}';
 			{
 				var oppPadKeys:Array<String> = [];
 				for (i in 0...opponentColumns)
-					oppPadKeys.push(Std.string(oppMania) + '_key_' + i);
+					oppPadKeys.push(keyActionForMania(oppMania, i));
 				keysArray = oppPadKeys;
 			}
 
@@ -4967,7 +4980,7 @@ tempScore += '${lblScore}: ${songScore}';
 			{
 				var padMania:Int = playOpponent ? oppMania : curMania;
 				for (i in keysArray.length...needKeys)
-					keysArray.push(Std.string(padMania) + '_key_' + i);
+					keysArray.push(keyActionForMania(padMania, i));
 				trace('[LE DUAL] keysArray padded from ' + (needKeys - (needKeys - keysArray.length))
 					+ ' to ' + keysArray.length + ' (padMania=' + padMania + ')');
 			}

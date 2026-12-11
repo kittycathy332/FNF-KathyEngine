@@ -118,25 +118,40 @@ class ControlsSubState extends MusicBeatSubstate
 		grpOptions.clear();
 		grpBinds.clear();
 
-		// Extra Keys：按当前键数页（curEKPage）动态生成多键动作列表。
-		// action 命名 "{mania}_key_{lane}"（如 "5_key_3" = 6 键第 4 列），按 lane 排序。
-		options = [[false, 'NOTES']];
-		var ekBinds:Array<Array<Dynamic>> = [];
-		ExtraKeysHandler.ensure();
-		for (k in ClientPrefs.keyBinds.keys())
+		// 每个键数页只显示本页的 xxK 行，不混页。
+		// 4K（curEKPage=3）是基础档位：直接固定生成，不依赖 extrakeys.json；
+		// 绑定仍走 note_*，这样老存档、手柄/触屏映射都继续生效。
+		options = [[true, 'NOTES']];
+		if (curEKPage == 3)
 		{
-			var split:Array<String> = k.split('_');
-			if (split.length < 3) continue;
-			var idxPage:Int = Std.parseInt(split[0]);
-			// 静态平台下 parseInt 失败返回 0（split 已保证长度），用字符串判空兜底
-			if (split[2] == null) continue;
-			var nteIdx:Int = Std.parseInt(split[2]);
-			if (idxPage == curEKPage)
-				ekBinds.push([idxPage, nteIdx, k]);
+			var fourKeyActions:Array<String> = ['note_left', 'note_down', 'note_up', 'note_right'];
+			for (i in 0...4)
+			{
+				// 第 5 项是专用显示翻译 key，避免 key_note_* 的旧翻译把 '4K 1' 覆盖掉
+				options.push([true, '4K ${i + 1}', fourKeyActions[i], '4 Keys Note ${i + 1}', 'key_ek_page_${i + 1}']);
+			}
 		}
-		ekBinds.sort(function(a, b) return Std.parseInt(a[1]) - Std.parseInt(b[1]));
-		for (what in ekBinds)
-			options.push([false, '${Std.string(what[0] + 1)}K ${Std.string(what[1] + 1)}', what[2], '${Std.string(what[0] + 1)} Keys Note ${Std.string(what[1] + 1)}']);
+		else
+		{
+			// Extra Keys：按当前键数页动态生成多键动作列表。
+			// action 命名 "{mania}_key_{lane}"（如 "5_key_3" = 6 键第 4 列），按 lane 排序。
+			var ekBinds:Array<Array<Dynamic>> = [];
+			ExtraKeysHandler.ensure();
+			for (k in ClientPrefs.keyBinds.keys())
+			{
+				var split:Array<String> = k.split('_');
+				if (split.length < 3) continue;
+				var idxPage:Int = Std.parseInt(split[0]);
+				// 静态平台下 parseInt 失败返回 0（split 已保证长度），用字符串判空兜底
+				if (split[2] == null) continue;
+				var nteIdx:Int = Std.parseInt(split[2]);
+				if (idxPage == curEKPage)
+					ekBinds.push([idxPage, nteIdx, k]);
+			}
+			ekBinds.sort(function(a, b) return Std.parseInt(a[1]) - Std.parseInt(b[1]));
+			for (what in ekBinds)
+				options.push([false, '${Std.string(what[0] + 1)}K ${Std.string(what[1] + 1)}', what[2], '${Std.string(what[0] + 1)} Keys Note ${Std.string(what[1] + 1)}']);
+		}
 
 		// 其余固定动作（UI / Reset / Volume / Debug / 重置默认）
 		var optionsTemplate:Array<Dynamic> = [
@@ -180,7 +195,20 @@ class ControlsSubState extends MusicBeatSubstate
 					var str:String = option[1];
 					var keyStr:String = option[2];
 					if(isDefaultKey) str = LanguageBasic.getPhrase(str);
-					var text:Alphabet = new Alphabet(475, 300, !isDisplayKey ? LanguageBasic.getPhrase('key_$keyStr', str) : LanguageBasic.getPhrase('keygroup_$str', str), !isDisplayKey);
+
+					var label:String;
+					if(isDisplayKey)
+						label = LanguageBasic.getPhrase('keygroup_$str', str);
+					else if(isDefaultKey)
+						label = str;
+					else
+					{
+						// 第 5 项可覆盖翻译 key（4K 页用，避免被 key_note_* 旧翻译覆盖）
+						var phraseKey:String = (option.length > 4 && option[4] != null) ? option[4] : 'key_$keyStr';
+						label = LanguageBasic.getPhrase(phraseKey, str);
+					}
+
+					var text:Alphabet = new Alphabet(475, 300, label, !isDisplayKey);
 					text.isMenuItem = true;
 					text.changeX = false;
 					text.distancePerItem.y = 60;
@@ -341,6 +369,9 @@ class ControlsSubState extends MusicBeatSubstate
 				if (curEKPage < 0) curEKPage = 0;
 				ExtraKeysHandler.ensure();
 				if (curEKPage > ExtraKeysHandler.instance.data.maxKeys) curEKPage = ExtraKeysHandler.instance.data.maxKeys;
+				// 各页行数不同，切页后必须回到首行，否则 curSelected 会落到别页的 UI 项甚至越界
+				curSelected = 0;
+				curAlt = false;
 				createTexts();
 				FlxG.sound.play(Paths.sound('scrollMenu'));
 			}
