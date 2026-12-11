@@ -22,7 +22,11 @@ import lime.media.openal.ALSource;
  */
 class HitSoundBackend
 {
-	static inline var SOURCE_COUNT:Int = 32;
+	// 池大小上限：4096 远超任何音频驱动实际可提供的并发 source 数。
+	// 请求超过驱动能力时会在 new() 里逐级减半重试，落到驱动实际支持的上限。
+	static inline var MAX_SOURCE_COUNT:Int = 4096;
+	// 递减重试的下限：低于此值仍失败就放弃池化、走 FlxG 回退
+	static inline var MIN_RETRY_COUNT:Int = 8;
 
 	var sources:Array<ALSource> = [];
 	var buffers:Map<Sound, ALBuffer> = new Map();
@@ -37,6 +41,15 @@ class HitSoundBackend
 
 	public function new()
 	{
+		// 池化开关与大小从设置读取；0/关闭时不建 source，play() 自动走 FlxG 回退
+		var count:Int = ClientPrefs.data.hitsoundPooling ? ClientPrefs.data.hitsoundPoolSize : 0;
+		if (count < 0) count = 0;
+		if (count > MAX_SOURCE_COUNT) count = MAX_SOURCE_COUNT;
+		#if HITSOUND_DEBUG
+		trace('[HitSoundBackend] pool setting: pooling=${ClientPrefs.data.hitsoundPooling} size=${ClientPrefs.data.hitsoundPoolSize} effective=$count');
+		#end
+		if (count == 0) return;
+
 		try
 		{
 			ctx = ALC.getCurrentContext();
@@ -46,10 +59,33 @@ class HitSoundBackend
 				return;
 			}
 			ALC.makeContextCurrent(ctx);
-			var generated:Array<ALSource> = AL.genSources(SOURCE_COUNT);
-			if (generated != null) sources = generated;
+			// 逐级递减重试：设置值超过驱动可提供的 source 上限时，genSources 会返回 null
+			// 或抛错。减半重试直到成功，落到驱动实际能给的并发数；全失败才走 FlxG 回退。
+			var target:Int = count;
+			while (target >= MIN_RETRY_COUNT)
+			{
+				try
+				{
+					var generated:Array<ALSource> = AL.genSources(target);
+					if (generated != null && generated.length > 0)
+					{
+						sources = generated;
+						break;
+					}
+					#if HITSOUND_DEBUG
+					trace('[HitSoundBackend] genSources($target) returned none, halving');
+					#end
+				}
+				catch (e:Dynamic)
+				{
+					#if HITSOUND_DEBUG
+					trace('[HitSoundBackend] genSources($target) failed: $e, halving');
+					#end
+				}
+				target = Std.int(target / 2);
+			}
 			#if HITSOUND_DEBUG
-			trace('[HitSoundBackend] OpenAL path active, sources=${sources.length}');
+			trace('[HitSoundBackend] OpenAL path active, sources=${sources.length} (requested=$count)');
 			#end
 		}
 		catch (e:Dynamic)

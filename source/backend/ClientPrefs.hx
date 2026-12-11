@@ -185,6 +185,10 @@ import haxe.io.BytesInput;
 	public var hitsoundPitchOffset:Bool = false;
 	// 变调强度：命中窗口边缘处相对基础音高的偏移比例（如 0.25 = ±25% 音高）
 	public var hitsoundPitchRange:Float = 0.25;
+	// 打击音 OpenAL 池化：true=用固定 source 池播放（低分配），false=回退 FlxG.sound.play
+	public var hitsoundPooling:Bool = true;
+	// 池化 source 数量（默认 32，与历史行为一致）；0 或非法值等同关闭池化
+	public var hitsoundPoolSize:Int = 32;
 	public var pauseMusic:String = 'Tea Time';
 	// 歌曲音频流式播放：true=边解码边播（省内存/加载快），false=整首解码进内存
 	public var streamSongAudio:Bool = true;
@@ -993,6 +997,12 @@ class ClientPrefs {
 			data.hitsoundPitchOffset = false;
 		if (!Reflect.hasField(FlxG.save.data, 'hitsoundPitchRange') || data.hitsoundPitchRange <= 0)
 			data.hitsoundPitchRange = 0.25;
+
+		// 为新增的打击音池化字段填充默认值（兼容老存档升级）
+		if (!Reflect.hasField(FlxG.save.data, 'hitsoundPooling'))
+			data.hitsoundPooling = true;
+		if (!Reflect.hasField(FlxG.save.data, 'hitsoundPoolSize') || data.hitsoundPoolSize <= 0)
+			data.hitsoundPoolSize = 32;
 
 		// 向后兼容：将旧版 Bool 类型的 rmPerfect 转换为新版 String 三选一
 		// 旧 false → 'enable'(正常), 旧 true → 'remove'(完全移除), 新存档直接为 String

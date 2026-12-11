@@ -113,6 +113,22 @@ class AudioSettingsSubState extends BaseOptionsMenu
 		option.changeValue = 0.05;
 		option.decimals = 2;
 		addOption(option);
+		// 打击音池化：用固定 OpenAL source 池播放，降低高频命中的对象分配；关闭后走 FlxG.sound.play
+		option = new Option(Language.get('hitsound_pooling'),
+			Language.get('hitsound_pooling_desc'),
+			'hitsoundPooling',
+			BOOL);
+		addOption(option);
+		option = new Option(Language.get('hitsound_pool_size'),
+			Language.get('hitsound_pool_size_desc'),
+			'hitsoundPoolSize',
+			INT);
+		option.minValue = 8;
+		option.maxValue = 4096;
+		option.changeValue = 64;
+		option.decimals = 0;
+		option.displayFormat = '%v';
+		addOption(option);
 		option = new Option(Language.get('background_volume'),
 			Language.get("bgvol_desc"),
 			'backgroundVolume',
