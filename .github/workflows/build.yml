@@ -164,7 +164,14 @@ jobs:
       - name: Make IPA
         if: inputs.name == 'iOS'
         run: |
-          brew install ldid
+          # macos-15-intel 上 Homebrew 已不提供 bottle，ldid 依赖会全部源码构建。
+          # openssl@3 的 brew link 会和 runner 预装 openssl@1.1 的
+          # /usr/local/bin/openssl 符号链接冲突，导致 brew 返回 1，
+          # 但 ldid 实际已经安装成功。先解除旧链接，再对 link 失败做容错，
+          # 最后用 command -v 做硬校验：真没装到 ldid 时步骤仍会失败。
+          brew unlink openssl@1.1 2>/dev/null || true
+          brew install ldid || command -v ldid
+          command -v ldid
           cd export/release/ios/build/Release-iphoneos/${{ env.PROJECT_NAME }}.app
           ldid -S../../../${{ env.PROJECT_NAME }}/${{ env.PROJECT_NAME }}.entitlements ${{ env.PROJECT_NAME }}
           cd ..
