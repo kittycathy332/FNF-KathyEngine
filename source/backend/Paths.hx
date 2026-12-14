@@ -1000,6 +1000,22 @@ inline static public function inst(song:String, ?specialInst:String = null, ?mod
 		var filePath:String = getPath(key, IMAGE, parentFolder, true);
 		var cacheKey:String = generateCacheKey(filePath);
 		var bitmap:BitmapData = null;
+		// LoadingState 的后台 worker 用裸 key（'images/xxx.png'，无 mod 前缀）把位图存进
+		// currentTrackedAssets，而这里用带 mod 前缀的 generateCacheKey 查询，两套 key 互不认，
+		// 导致 atlas 构建阶段 image() 反复缓存未命中 → 回退同步原生解码（大图 1 秒级），
+		// 把预解码缓存的收益整个抵消。命中裸 key 时迁移到标准 key，兼容两种查询约定。
+		if (!currentTrackedAssets.exists(cacheKey) && currentTrackedAssets.exists(key))
+		{
+			var legacy:FlxGraphic = currentTrackedAssets.get(key);
+			if (legacy != null && legacy.bitmap != null)
+			{
+				currentTrackedAssets.set(cacheKey, legacy);
+				trackLocalAsset(cacheKey);
+				#if sys
+				trace('[Paths] CACHE KEY MIGRATE ' + key + '  ->  ' + cacheKey);
+				#end
+			}
+		}
 		if (currentTrackedAssets.exists(cacheKey))
 		{
 			// 校验缓存条目是否仍然有效：FlxG.resetGame() → FlxG.bitmap.reset() 会销毁所有
@@ -1370,6 +1386,21 @@ inline static public function inst(song:String, ?specialInst:String = null, ?mod
 	/// mod 列表变化时需手动调 clearAtlasCache()（Mods.invalidateDirectoriesCache 后会被调）。
 	static var _atlasCache:Map<String, FlxAtlasFrames> = new Map();
 	public static function clearAtlasCache():Void _atlasCache = new Map();
+
+	// 只读查询：某张图是否已经进 currentTrackedAssets 且底层贴图有效。
+	// 供 LoadingState 在构建 Sparrow 图集前判断位图是否已由主线程缓存完成——
+	// 避免过早调用 image() 缓存未命中后回退到同步原生解码，抵消预解码缓存收益。
+	// 纯查询，不触发任何解码、不登记 trackLocalAsset。
+	public static function isImageCached(key:String, ?parentFolder:String = null):Bool
+	{
+		var fullKey:String = LanguageBasic.getFileTranslation('images/$key') + '.png';
+		var filePath:String = getPath(fullKey, IMAGE, parentFolder, true);
+		var cacheKey:String = generateCacheKey(filePath);
+		// worker 用裸 key 缓存，image() 用带 mod 前缀的 cacheKey；两种都认。
+		var cached:FlxGraphic = currentTrackedAssets.get(cacheKey);
+		if (cached == null || cached.bitmap == null) cached = currentTrackedAssets.get(fullKey);
+		return cached != null && cached.bitmap != null && FlxG.bitmap.get(cached.key) == cached;
+	}
 
 	public static function returnSound(key:String, ?path:String, ?modsAllowed:Bool = true, ?beepOnNull:Bool = true)
 	{

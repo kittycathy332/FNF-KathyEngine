@@ -303,6 +303,15 @@ class GraphicsPerformanceSettingsSubState extends BaseOptionsMenu
 				BOOL);
 			addOption(option);
 
+			// 使用预解码缓存：需先用工具页「Predecode Atlases」生成缓存才有效
+			#if sys
+			option = new Option(Language.getWithFallback('use_predecoded_cache', 'Use predecoded cache'),
+				Language.getWithFallback('use_predecoded_cache_desc', 'Load pre-decoded textures from cache instead of decoding PNG each time. Generate cache in Tools first.'),
+				'usePredecodedCache',
+				BOOL);
+			addOption(option);
+			#end
+
 			#if android
 			// Android CPU 调度：默认只提优先级，避免无谓发热；大核绑定作为可选项
 			option = new Option(Language.get('cpu_schedule_mode'),

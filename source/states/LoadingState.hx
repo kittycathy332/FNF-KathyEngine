@@ -32,6 +32,50 @@ class LoadingState extends MusicBeatState
 	public static var loaded:Int = 0;
 	public static var loadMax:Int = 0;
 
+	// 当前正在解码的资源名（由加载 worker 线程写入，主线程读取显示）。
+	// 用独立 mutex 保护；只存名字，不存 BitmapData，避免额外持有大对象。
+	static var decodeMutex:Mutex = new Mutex();
+	static var activeDecodes:Array<String> = [];
+	static var lastDecodedName:String = '';
+	static var lastDecodedMs:Int = 0;
+
+	static function pushDecode(name:String):Void
+	{
+		decodeMutex.acquire();
+		activeDecodes.push(name);
+		decodeMutex.release();
+	}
+
+	static function popDecode(name:String, ms:Int = -1):Void
+	{
+		decodeMutex.acquire();
+		var idx:Int = activeDecodes.lastIndexOf(name);
+		if (idx >= 0) activeDecodes.splice(idx, 1);
+		if (ms >= 80)
+		{
+			lastDecodedName = name;
+			lastDecodedMs = ms;
+		}
+		decodeMutex.release();
+	}
+
+	static function snapshotDecoding():Array<String>
+	{
+		decodeMutex.acquire();
+		var out:Array<String> = activeDecodes.copy();
+		decodeMutex.release();
+		return out;
+	}
+
+	static function snapshotLastDecoded():String
+	{
+		decodeMutex.acquire();
+		var out:String = lastDecodedName;
+		var ms:Int = lastDecodedMs;
+		decodeMutex.release();
+		return ms > 0 ? out + ' (' + ms + 'ms)' : '';
+	}
+
 	// 进歌加载耗时诊断：从 prepareToSong 开始计时，完成时打一条总耗时
 	static var _loadStartMs:Float = 0;
 	static var _loadCompleteLogged:Bool = false;
@@ -45,6 +89,9 @@ class LoadingState extends MusicBeatState
 	static var loadTraceStart:Float = 0;
 	static var loadTraceMutex:Mutex = new Mutex();
 	static var loadTraceFrameTick:Float = 0;
+	// ATLAS WAIT 每帧都会走到，全量写盘会刷屏且增加加载期 IO；只在 idx 变化或每 0.5s 记一次。
+	static var atlasWaitTraceTick:Float = 0;
+	static var atlasWaitTraceIdx:Int = -1;
 
 	static function loadTrace(msg:String):Void
 	{
@@ -65,6 +112,81 @@ class LoadingState extends MusicBeatState
 		}
 	}
 
+	// 读取图集优化 manifest。仅在存在且 enabled=true 时返回提示文案。
+	// 该函数只在 LoadingState.create() 调用一次，失败一律静默（不影响加载流程）。
+	static function readAtlasOptimizationLabel():String
+	{
+		#if sys
+		try
+		{
+			var path:String = 'assets/shared/atlas_repack_manifest.json';
+			if (!sys.FileSystem.exists(path)) return '';
+			var raw:String = sys.io.File.getContent(path);
+			var data:Dynamic = haxe.Json.parse(raw);
+			if (data == null || data.enabled != true) return '';
+			var count:Int = 0;
+			var list:Array<Dynamic> = cast data.atlases;
+			if (list != null)
+			{
+				count = list.length;
+			}
+			return 'Compact atlases: ON' + (count > 0 ? ' (' + count + ' optimized)' : '');
+		}
+		catch (e:Dynamic)
+		{
+			return '';
+		}
+		#else
+		return '';
+		#end
+	}
+
+	// 汇总当前真正生效的优化开关，避免显示"看起来开了但没生效"的项。
+	// atlas manifest 只读一次并缓存：这个函数每帧调用，不能每帧碰磁盘。
+	static var _cachedAtlasLabel:String = null;
+	static var _cachedOptLabel:String = '';
+	static var _cachedOptPrefs:Int = -1;
+
+	static function buildOptimizationLabel():String
+	{
+		// 优化开关只在进入 LoadingState 时可能变化；用设置字段的校验和缓存，
+		// 避免每帧拼字符串 + 每帧读 manifest 文件。
+		var prefs = ClientPrefs.data;
+		var sig:Int = (prefs.streamSongAudio ? 1 : 0) | (prefs.cacheOnGPU ? 2 : 0)
+			| (prefs.scriptAssetPreload ? 4 : 0) | (prefs.loadingThreadCount << 8);
+		if (sig == _cachedOptPrefs && _cachedAtlasLabel != null)
+			return _cachedOptLabel;
+		_cachedOptPrefs = sig;
+
+		var parts:Array<String> = [];
+
+		// 流式音频只在 sys 平台 + ogg + 解码链路可用时才真正生效
+		#if (sys && lime_vorbis)
+		if (prefs.streamSongAudio) parts.push('Audio stream ON');
+		#else
+		parts.push('Audio stream N/A');
+		#end
+
+		// GPU 缓存
+		if (prefs.cacheOnGPU) parts.push('GPU cache ON');
+
+		// 脚本资源预扫描
+		#if sys
+		if (prefs.scriptAssetPreload) parts.push('Script scan ON');
+		#end
+
+		// 加载线程数
+		parts.push('Threads ' + prefs.loadingThreadCount);
+
+		// 图集紧凑重排（有 manifest 才显示），只在缓存未建立时读一次磁盘
+		if (_cachedAtlasLabel == null)
+			_cachedAtlasLabel = readAtlasOptimizationLabel();
+		if (_cachedAtlasLabel.length > 0) parts.push(_cachedAtlasLabel);
+
+		_cachedOptLabel = parts.join('  |  ');
+		return _cachedOptLabel;
+	}
+
 	static function loadTraceInit(songName:String):Void
 	{
 		#if sys
@@ -80,7 +202,8 @@ class LoadingState extends MusicBeatState
 				+ ' stream=' + ClientPrefs.data.streamSongAudio
 				+ ' cacheOnGPU=' + ClientPrefs.data.cacheOnGPU
 				+ ' scriptAssetPreload=' + ClientPrefs.data.scriptAssetPreload
-				+ ' loadingThreads=' + ClientPrefs.data.loadingThreadCount);
+				+ ' loadingThreads=' + ClientPrefs.data.loadingThreadCount
+				+ ' usePredecodedCache=' + ClientPrefs.data.usePredecodedCache);
 		}
 		catch (e:Dynamic)
 		{
@@ -215,6 +338,11 @@ class LoadingState extends MusicBeatState
 	var logo:FlxSprite;
 	var pessy:FlxSprite;
 	var loadingText:FlxText;
+	// 加载状态提示（固定英文，不进语言系统，避免改动三份语言包）：
+	// 第一行 = 当前实际生效的优化开关；第二行 = 正在解码的资源名。
+	var optStatusText:FlxText = null;
+	var decodeStatusText:FlxText = null;
+	var lastDecodeText:String = '';
 
 	var shakeFl:Float;
 	var shakeMult:Float = 0;
@@ -306,6 +434,20 @@ class LoadingState extends MusicBeatState
 		// 最大宽度与画面同宽，避免原文案在窄框内被裁剪
 		loadingText.wordWrap = false;
 		addBehindBar(loadingText);
+
+		// 一行优化状态 + 一行正在解码的资源名。放在主进度文本上方，
+		// 避免与下方的进度条（y=660）重叠。
+		optStatusText = new FlxText(0, 562, FlxG.width, buildOptimizationLabel(), 14);
+		optStatusText.setFormat(Paths.font("vcr.ttf"), 14, 0xFFB0FFC0, CENTER, OUTLINE_FAST, FlxColor.BLACK);
+		optStatusText.borderSize = 1.25;
+		optStatusText.wordWrap = false;
+		addBehindBar(optStatusText);
+
+		decodeStatusText = new FlxText(0, 580, FlxG.width, '', 14);
+		decodeStatusText.setFormat(Paths.font("vcr.ttf"), 14, 0xFFFFD98A, CENTER, OUTLINE_FAST, FlxColor.BLACK);
+		decodeStatusText.borderSize = 1.25;
+		decodeStatusText.wordWrap = false;
+		addBehindBar(decodeStatusText);
 
 		logo = new FlxSprite(0, 0).loadGraphic(Paths.image('loading_screen/icon'));
 		logo.antialiasing = ClientPrefs.data.antialiasing;
@@ -434,6 +576,33 @@ class LoadingState extends MusicBeatState
 		// 百分比与计数都来自 calcProgress() 的三阶段真实进度。
 		var percent:Int = Std.int(Math.min(1.0, intendedPercent) * 100);
 		loadingText.text = 'Loading assets ' + percent + '% (' + progressDone + '/' + progressTotal + ')';
+
+		// 优化状态（相对固定，仍每帧刷新以便设置变更即时反映）
+		if (optStatusText != null)
+			optStatusText.text = buildOptimizationLabel();
+
+		// 正在解码的资源名：多个 worker 并发时挤在一行显示，超过 3 个用 +N 折叠。
+		if (decodeStatusText != null)
+		{
+			var active:Array<String> = snapshotDecoding();
+			var label:String = '';
+			if (active.length > 0)
+			{
+				var shown:Array<String> = active.slice(0, 3);
+				label = 'Decoding: ' + shown.join(', ');
+				if (active.length > 3) label += ' +' + (active.length - 3);
+			}
+			else
+			{
+				var last:String = snapshotLastDecoded();
+				label = last.length > 0 ? 'Last decoded: ' + last : '';
+			}
+			if (label != lastDecodeText)
+			{
+				lastDecodeText = label;
+				decodeStatusText.text = label;
+			}
+		}
 
 		if (!spawnedPessy)
 		{
@@ -628,26 +797,55 @@ class LoadingState extends MusicBeatState
 			loadTraceD('ATLAS QUEUE ready=' + atlasQueue.length + ' planned=' + atlasPlanned);
 		}
 
-		// 每帧至多构建一个 FlxAtlasFrames（XML 解析 + 帧切分），分摊到加载条期间，避免 create() 首帧卡顿
+		// 每帧至多构建一个 FlxAtlasFrames（XML 解析 + 帧切分），分摊到加载条期间，避免 create() 首帧卡顿。
+		// 关键：必须等位图本身已由主线程 cacheBitmap 注册后再构建。否则 getSparrowAtlas 内部 image()
+		// 缓存未命中会回退同步原生解码（大图 1 秒级），既抵消预解码缓存收益又重复解码一次。
+		// 兜底 forceAll：所有 worker 与 cache 都结束后，仍未缓存的图（缺失/失败）强制构建，避免死等。
 		if (atlasQueueIdx < atlasQueue.length)
 		{
-			var key:String = atlasQueue[atlasQueueIdx++];
-			try
+			var forceAll:Bool = workersDone && cacheDone && !requestedBitmaps.keys().hasNext();
+			var scan:Int = atlasQueueIdx;
+			var picked:Bool = false;
+			while (scan < atlasQueue.length)
 			{
-				// FlxGraphic 已由上方 cacheBitmap 注册，image() 命中缓存，不会重复解码
-				var __atlasT0:Float = haxe.Timer.stamp();
-				Paths.getSparrowAtlas(key);
-				var __atlasMs:Int = Math.round((haxe.Timer.stamp() - __atlasT0) * 1000);
-				if (__atlasMs >= 50)
+				var candidate:String = atlasQueue[scan];
+				if (forceAll || Paths.isImageCached(candidate))
 				{
-					loadTraceD('ATLAS BUILD SLOW ' + key + ' ' + __atlasMs + 'ms '
-						+ atlasQueueIdx + '/' + atlasQueue.length);
-					trace('[Loading] atlas slow: $key ${__atlasMs}ms');
+					// 把选中的候选换到游标位置，保持队列长度/atlasPlanned 不变
+					atlasQueue[scan] = atlasQueue[atlasQueueIdx];
+					atlasQueue[atlasQueueIdx] = candidate;
+					var key:String = atlasQueue[atlasQueueIdx++];
+					picked = true;
+					try
+					{
+						var __atlasT0:Float = haxe.Timer.stamp();
+						Paths.getSparrowAtlas(key);
+						var __atlasMs:Int = Math.round((haxe.Timer.stamp() - __atlasT0) * 1000);
+						if (__atlasMs >= 50)
+						{
+							loadTraceD('ATLAS BUILD SLOW ' + key + ' ' + __atlasMs + 'ms '
+								+ atlasQueueIdx + '/' + atlasQueue.length);
+							trace('[Loading] atlas slow: $key ${__atlasMs}ms');
+						}
+					}
+					catch (e:Dynamic)
+					{
+						loadTraceD('ATLAS FAIL ' + key + ' ' + Std.string(e));
+					}
+					break;
 				}
+				scan++;
 			}
-			catch (e:Dynamic)
+			if (!picked)
 			{
-				loadTraceD('ATLAS FAIL ' + key + ' ' + Std.string(e));
+				var waitNow:Float = haxe.Timer.stamp();
+				if (atlasQueueIdx != atlasWaitTraceIdx || waitNow - atlasWaitTraceTick >= 0.5)
+				{
+					atlasWaitTraceIdx = atlasQueueIdx;
+					atlasWaitTraceTick = waitNow;
+					loadTraceD('ATLAS WAIT idx=' + atlasQueueIdx + '/' + atlasQueue.length
+						+ ' (bitmaps not cached yet)');
+				}
 			}
 		}
 
@@ -2010,8 +2208,10 @@ class LoadingState extends MusicBeatState
 				if (#if sys FileSystem.exists(file) || #end OpenFlAssets.exists(file, SOUND))
 				{
 					var __sndT0:Float = haxe.Timer.stamp();
+					#if sys pushDecode('sound:' + key); #end
 					var sound:Sound = #if sys Sound.fromFile(file) #else OpenFlAssets.getSound(file, false) #end;
 					var __sndMs:Int = Math.round((haxe.Timer.stamp() - __sndT0) * 1000);
+					#if sys popDecode('sound:' + key, __sndMs); #end
 					if (__sndMs >= 50)
 						trace('[Loading] sound slow: $key ${__sndMs}ms');
 					mutex.acquire();
@@ -2074,12 +2274,58 @@ class LoadingState extends MusicBeatState
 			}
 
 			var file:String = Paths.getPath(requestKey, IMAGE);
+
+			// ===== 预解码缓存命中路径 =====
+			// 用户通过"预解码图集"工具提前把 RGBA 像素 zlib 压缩存盘；
+			// 这里用 hxcpp 原生 inflate 批量解压 + ImageBuffer 直构造，跳过 ndll 的 libpng 逐行解码。
+			// 任何失败都静默回退到下方原生解码，绝不让缓存问题导致花屏或崩溃。
+			#if sys
+			if (ClientPrefs.data.usePredecodedCache && backend.PredecodeCache.hasValidCache(requestKey, file))
+			{
+				var cached = backend.PredecodeCache.load(requestKey, file);
+				if (cached != null)
+				{
+					try
+					{
+						// RGBA32：缓存里存的就是 PIL 导出的 R,G,B,A 顺序
+						var buf = new lime.graphics.ImageBuffer(new lime.utils.UInt8Array(cached.data), cached.width, cached.height, 32, lime.graphics.PixelFormat.RGBA32);
+						var img = new lime.graphics.Image(buf);
+						var bmp:BitmapData = BitmapData.fromImage(img);
+						if (bmp != null)
+						{
+							mutex.acquire();
+							requestedBitmaps.set(file, bmp);
+							originalBitmapKeys.set(file, requestKey);
+							mutex.release();
+							loadTraceD('PREDEC HIT ' + key + ' ' + cached.width + 'x' + cached.height);
+							return bmp;
+						}
+					}
+					catch (e:Dynamic)
+					{
+						loadTraceD('PREDEC FAIL ' + key + ' ' + e + ' -> fallback');
+					}
+				}
+			}
+			#end
+
 			if (#if sys FileSystem.exists(file) || #end OpenFlAssets.exists(file, IMAGE))
 			{
 			#if sys
 			var __decodeT0:Float = haxe.Timer.stamp();
-			var bitmap:BitmapData = BitmapData.fromFile(file);
+			pushDecode(key);
+			var bitmap:BitmapData = null;
+			try
+			{
+				bitmap = BitmapData.fromFile(file);
+			}
+			catch (__e:Dynamic)
+			{
+				popDecode(key);
+				throw __e;
+			}
 			var __decodeMs:Int = Math.round((haxe.Timer.stamp() - __decodeT0) * 1000);
+			popDecode(key, __decodeMs);
 			var __huge:Bool = bitmap != null && (bitmap.width >= 4096 || bitmap.height >= 4096);
 			if (__decodeMs >= 80 || __huge)
 				loadTraceD('IMG HEAVY ' + key

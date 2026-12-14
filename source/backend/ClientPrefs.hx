@@ -80,6 +80,8 @@ import haxe.io.BytesInput;
 	public var stageQuality:String = 'MEDIUM'; // 矢量/文本渲染质量(StageQuality)：LOW/MEDIUM/HIGH/BEST，移动端建议 MEDIUM 及以下
 	public var loadingThreadCount:Int = 2; // 进入歌曲时资源加载的线程数（1=单线程，越大并行越高但更耗内存/可能触发OOM）
 	public var scriptAssetPreload:Bool = true; // 加载时扫描 Lua/HScript 的字面量资源并预加载
+	// 使用预解码缓存：由设置里的"预解码图集"工具生成，默认关闭。开启后加载时优先读缓存跳过 libpng 解码。
+	public var usePredecodedCache:Bool = false;
 	// Android CPU 调度：OFF=不干预 / PRIORITY=仅提主线程优先级 / BIG_CORES=额外尝试绑到中大核
 	public var cpuScheduleMode:String = 'PRIORITY';
 	// Android 包完整性提示：默认开启，关闭后启动时跳过检测与提示（下次启动生效）

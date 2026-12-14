@@ -96,6 +96,20 @@ class ToolsSettingsSubState extends BaseOptionsMenu
 			openSubState(new options.RenderSettingsSubState());
 		};
 
+		// 预解码图集工具：主动把大图预先解码缓存，运行时跳过缓慢的 libpng 逐行解码。
+		var option:Option = new Option(Language.getWithFallback('predecode_atlas', 'Predecode Atlases'),
+			Language.getWithFallback('predecode_atlas_desc', 'Pre-decode large textures into a cache to speed up first-time song loading.'),
+			'_toolPredecode',
+			BUTTON);
+		addOption(option);
+		option.onChange = function() {
+			#if sys
+			MusicBeatState.switchState(new states.PredecodeToolState());
+			#else
+			CoolUtil.showPopUp('Not available on this platform.', 'Predecode');
+			#end
+		};
+
 		super();
 	}
 }
