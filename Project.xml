@@ -216,12 +216,14 @@
 		<haxedef name="HXCPP_STACK_LINE" if="debug" />
 		<haxedef name="HXCPP_STACK_TRACE" />
 		<haxedef name="HXCPP_CATCH_SEGV" />
-		<!-- HXCPP_GC_BIG_BLOCKS 的 A/B 结论（2026-11-16）：
-		     开启后实测内存仍远低于 1GiB，卡顿/GC 现象没有消失，2GiB block heap 硬顶不是本次根因。
-		     而 64KB 块会让 mark 阶段 rowTotals 扫描量翻倍、回收粒度变粗，低内存下是纯负担，
-		     因此保持关闭。若日后进程内存真的逼近 2GiB 再重新打开。
-		     这是 C++ 编译期宏，切换后必须完整 clean rebuild，不能只重跑 haxe。 -->
-		<!--<haxedef name="HXCPP_GC_BIG_BLOCKS" if="desktop" />-->
+		<!-- HXCPP_GC_BIG_BLOCKS 的历史 A/B 结论（2026-11-16）：
+		     当时实测内存远低于 1GiB，2GiB block heap 硬顶不是那次卡顿的根因，故保持关闭。
+		     2026-12-14：加载 279MB / 1049 万音符的 SPAM 谱时，hxcpp 打印
+		     "Memory exhausted. try HXCPP_GC_BIG_BLOCKS."，确认已撞上默认 16-bit block id 的
+		     ~2GiB GC 堆硬顶（65534 × 32KB）。此时重新开启；只影响 desktop，Android 不变。
+		     这是 C++ 编译期宏，切换后必须完整 clean rebuild（lime clean windows -final），
+		     不能只重跑 haxe，否则 runtime/hxcpp 库会混用两种编译结果。 -->
+		<haxedef name="HXCPP_GC_BIG_BLOCKS" if="desktop" />
 		<haxedef name="HXCPP_GC_SUMMARY" />
 	</section>
 	
