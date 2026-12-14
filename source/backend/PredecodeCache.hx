@@ -108,9 +108,60 @@ class PredecodeCache
 		return safe + '_' + hash + '.pkz';
 	}
 
-	public static function cachePathFor(key:String):String
+	/**
+	 * 由源文件绝对路径推断归属目录 tag（模组名 / _shared）。
+	 * sourcePath 形如 mods/<ModName>/images/... 或 assets/shared/images/...。
+	 * 模组名只保留安全字符，避免非法路径与路径穿越；_ 前缀保留给内部 tag。
+	 */
+	static function modTagFromPath(sourcePath:String):String
+	{
+		var p:String = StringTools.replace(sourcePath, '\\', '/');
+		// 兼容相对路径（mods/Mod/...）与绝对路径（.../mods/Mod/...）
+		var marker:String = '/mods/';
+		var idx:Int = p.indexOf(marker);
+		if (idx < 0 && p.startsWith('mods/'))
+		{
+			// 相对路径开头没有斜杠，补一个便于统一截取
+			p = '/' + p;
+			idx = p.indexOf(marker);
+		}
+		if (idx >= 0)
+		{
+			var rest:String = p.substr(idx + marker.length);
+			var slash:Int = rest.indexOf('/');
+			var modName:String = slash > 0 ? rest.substr(0, slash) : rest;
+			var safe:String = ~/[^A-Za-z0-9_.-]/g.replace(modName, '_');
+			if (safe.length > 60) safe = safe.substr(0, 60);
+			if (safe.length > 0 && safe != '.' && safe != '..') return safe;
+		}
+		return '_shared';
+	}
+
+	/** 新布局：按归属模组分目录，方便整目录删除某模组的缓存。 */
+	public static function cachePathFor(key:String, ?sourcePath:String):String
+	{
+		var file:String = cacheFileName(key);
+		if (sourcePath == null) return getCacheDir() + file; // 兼容无 source 的旧调用
+		return getCacheDir() + modTagFromPath(sourcePath) + '/' + file;
+	}
+
+	/** 旧布局：全部平铺在缓存根目录，迁移期只读兼容。 */
+	static function legacyCachePathFor(key:String):String
 	{
 		return getCacheDir() + cacheFileName(key);
+	}
+
+	/**
+	 * 定位实际存在的缓存文件：优先新子目录，再回退旧平铺路径。
+	 * 找不到返回 null。模组归属判断只依赖 sourcePath，不依赖 key。
+	 */
+	static function resolveCachePath(key:String, sourcePath:String):String
+	{
+		var p:String = cachePathFor(key, sourcePath);
+		if (sys.FileSystem.exists(p)) return p;
+		var legacy:String = legacyCachePathFor(key);
+		if (legacy != p && sys.FileSystem.exists(legacy)) return legacy;
+		return p; // 都不存在时返回新路径，供调用方判断不存在
 	}
 
 	/**
@@ -122,7 +173,7 @@ class PredecodeCache
 		try
 		{
 			if (!sys.FileSystem.exists(sourcePath)) return false;
-			var cachePath:String = cachePathFor(key);
+			var cachePath:String = resolveCachePath(key, sourcePath);
 			if (!sys.FileSystem.exists(cachePath)) return false;
 
 			var srcStat = sys.FileSystem.stat(sourcePath);
@@ -157,7 +208,7 @@ class PredecodeCache
 			var srcStat = sys.FileSystem.stat(sourcePath);
 			if (srcStat == null) return null;
 
-			var cachePath:String = cachePathFor(key);
+			var cachePath:String = resolveCachePath(key, sourcePath);
 			if (!sys.FileSystem.exists(cachePath)) return null;
 
 			var fin = sys.io.File.read(cachePath, true);
@@ -201,8 +252,12 @@ class PredecodeCache
 			if (rgba.length != width * height * 4) return false;
 			if (!sys.FileSystem.exists(sourcePath)) return false;
 
-			var dir:String = getCacheDir();
-			if (!ensureDir(dir)) return false;
+			var rootDir:String = getCacheDir();
+			if (!ensureDir(rootDir)) return false;
+			var finalPath:String = cachePathFor(key, sourcePath);
+			// 子目录 = 根目录 + 归属 tag（cachePathFor 已按 sourcePath 拼好），提取 tag 建目录
+			var tag:String = modTagFromPath(sourcePath);
+			if (!ensureDir(rootDir + tag + '/')) return false;
 
 			var srcStat = sys.FileSystem.stat(sourcePath);
 			if (srcStat == null) return false;
@@ -211,7 +266,7 @@ class PredecodeCache
 			var compressed:haxe.io.Bytes = haxe.zip.Compress.run(rgba, 1);
 			var compressMs:Int = Math.round((haxe.Timer.stamp() - t0) * 1000);
 
-			var tmpPath:String = cachePathFor(key) + '.tmp';
+			var tmpPath:String = finalPath + '.tmp';
 			var fout = sys.io.File.write(tmpPath, true);
 			fout.writeString('PKC1');
 			fout.writeUInt16(CACHE_VERSION);
@@ -225,13 +280,19 @@ class PredecodeCache
 			fout.close();
 
 			// 原子替换，避免写一半被读到
-			var finalPath:String = cachePathFor(key);
 			try
 			{
 				if (sys.FileSystem.exists(finalPath)) sys.FileSystem.deleteFile(finalPath);
 			}
 			catch (e:Dynamic) {}
 			sys.FileSystem.rename(tmpPath, finalPath);
+
+			// 迁移期：若旧的平铺副本还在，删掉避免同一张图占两份空间
+			var legacy:String = legacyCachePathFor(key);
+			if (legacy != finalPath)
+			{
+				try { if (sys.FileSystem.exists(legacy)) sys.FileSystem.deleteFile(legacy); } catch (e:Dynamic) {}
+			}
 
 			trace('[PredecodeCache] saved $key ${width}x${height} '
 				+ Math.round(compressed.length / 1024) + 'KB compress=' + compressMs + 'ms');
@@ -244,69 +305,65 @@ class PredecodeCache
 		}
 	}
 
-	/** 删除单个缓存 */
-	public static function remove(key:String):Bool
+	/** 删除单个缓存（新子目录 + 旧平铺副本都尝试） */
+	public static function remove(key:String, ?sourcePath:String):Bool
 	{
+		var removed:Bool = false;
 		try
 		{
-			var p:String = cachePathFor(key);
-			if (sys.FileSystem.exists(p)) { sys.FileSystem.deleteFile(p); return true; }
+			var p:String = cachePathFor(key, sourcePath);
+			if (sys.FileSystem.exists(p)) { sys.FileSystem.deleteFile(p); removed = true; }
 		}
 		catch (e:Dynamic) {}
-		return false;
-	}
-
-	/** 清空全部缓存（引擎版本目录） */
-	public static function clearAll():Int
-	{
-		var n:Int = 0;
 		try
 		{
-			var dir:String = getCacheDir();
-			if (!sys.FileSystem.exists(dir)) return 0;
+			var legacy:String = legacyCachePathFor(key);
+			if (sys.FileSystem.exists(legacy)) { sys.FileSystem.deleteFile(legacy); removed = true; }
+		}
+		catch (e:Dynamic) {}
+		return removed;
+	}
+
+	/** 递归收集目录下所有 .pkz 文件 */
+	static function collectPkz(dir:String, out:Array<String>):Void
+	{
+		try
+		{
+			if (!sys.FileSystem.exists(dir)) return;
 			for (name in sys.FileSystem.readDirectory(dir))
 			{
-				try
-				{
-					var p:String = dir + name;
-					if (sys.FileSystem.exists(p) && !sys.FileSystem.isDirectory(p))
-					{
-						sys.FileSystem.deleteFile(p);
-						n++;
-					}
-				}
-				catch (e:Dynamic) {}
+				var p:String = dir + name;
+				if (sys.FileSystem.isDirectory(p)) collectPkz(p + '/', out);
+				else if (StringTools.endsWith(name.toLowerCase(), '.pkz')) out.push(p);
 			}
 		}
 		catch (e:Dynamic) {}
+	}
+
+	/** 清空全部缓存（含各模组子目录与旧平铺文件） */
+	public static function clearAll():Int
+	{
+		var files:Array<String> = [];
+		collectPkz(getCacheDir(), files);
+		var n:Int = 0;
+		for (p in files)
+		{
+			try { if (sys.FileSystem.exists(p)) { sys.FileSystem.deleteFile(p); n++; } } catch (e:Dynamic) {}
+		}
 		return n;
 	}
 
-	/** 统计缓存数量与总字节 */
+	/** 统计缓存数量与总字节（递归含子目录） */
 	public static function stats():{count:Int, bytes:Int}
 	{
-		var count:Int = 0;
+		var files:Array<String> = [];
+		collectPkz(getCacheDir(), files);
 		var bytes:Int = 0;
-		try
+		for (p in files)
 		{
-			var dir:String = getCacheDir();
-			if (!sys.FileSystem.exists(dir)) return {count: 0, bytes: 0};
-			for (name in sys.FileSystem.readDirectory(dir))
-			{
-				try
-				{
-					var p:String = dir + name;
-					if (sys.FileSystem.exists(p) && !sys.FileSystem.isDirectory(p))
-					{
-						count++;
-						bytes += sys.FileSystem.stat(p).size;
-					}
-				}
-				catch (e:Dynamic) {}
-			}
+			try { bytes += sys.FileSystem.stat(p).size; } catch (e:Dynamic) {}
 		}
-		catch (e:Dynamic) {}
-		return {count: count, bytes: bytes};
+		return {count: files.length, bytes: bytes};
 	}
 }
 

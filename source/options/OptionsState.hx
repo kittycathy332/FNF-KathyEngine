@@ -57,6 +57,10 @@ class OptionsState extends MusicBeatState
 	private static var lastOptionsSelection:Int = 0; // 记住主设置菜单上次选中的项（仅本次会话）
 	public static var menuBG:FlxSprite;
 	public static var onPlayState:Bool = false;
+	// 从全屏页返回时自动打开的子界面 key（避免把 SubState 当顶级 State 切换）。
+	// 空串=不打开；"tools"=工具与校准；"graphics"=画面与性能；其余见 substateMap。
+	public static var openSubStateOnEnter:String = '';
+	public static var openToolsOnEnter:Bool = false; // 兼容旧调用
 
 	var selectorLeft:FlxText;
 	var selectorRight:FlxText;
@@ -402,6 +406,20 @@ class OptionsState extends MusicBeatState
 		curSelected = Std.int(Math.max(0, Math.min(options.length - 1, lastOptionsSelection)));
 		changeSelection(0); // 刷新高亮和描述
 		diagTick('changeSelection(0) 结束');
+
+		// 从预解码工具等全屏页返回时，恢复打开指定子界面（避免把 SubState 当顶级 State 切换）
+		var pending:String = openSubStateOnEnter;
+		openSubStateOnEnter = '';
+		if (pending == '' && openToolsOnEnter) { pending = 'tools'; openToolsOnEnter = false; }
+		if (pending != '')
+		{
+			switch (pending)
+			{
+				case 'graphics': openSubState(new options.GraphicsPerformanceSettingsSubState());
+				case 'tools':    openSubState(new options.ToolsSettingsSubState());
+				default:         openSubState(new options.ToolsSettingsSubState());
+			}
+		}
 	}
 
 	// 在设置主界面右上角添加 HaxeUI 按钮（取代原来的 Flixel 按钮）
