@@ -153,8 +153,8 @@ public class MobileBridge {
 						pi = android.app.PendingIntent.getActivity(c, 0, launch, flags);
 					}
 
-					// smallIcon 必须是指定的系统资源，否则通知无法显示
-					int icon = android.R.drawable.stat_sys_download;
+					// smallIcon：自定义白色剪影下载箭头（系统会把不透明像素强制染白）
+					int icon = com.kathyengine.data.R.drawable.ic_predecode;
 					android.app.Notification.Builder builder;
 					if (android.os.Build.VERSION.SDK_INT >= 26) {
 						builder = new android.app.Notification.Builder(c, PROGRESS_CHANNEL_ID);

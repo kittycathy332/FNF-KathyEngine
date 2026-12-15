@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+	通知栏 smallIcon：预解码进度用的下载箭头剪影。
+
+	Android 5.0+ 会把 smallIcon 的所有不透明像素强制渲染成纯白，
+	只保留 alpha 作为形状，所以这里必须是「透明背景 + 纯色实心剪影」，
+	fillColor 写白色即可（系统仍会染白，但白色最稳）。
+
+	形状：向下的粗箭头 + 底部横线（语义：生成本地缓存 / 下载完成）。
+	vector drawable 与密度无关，一份即可适配所有 drawable-*dpi。
+-->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+	android:width="24dp"
+	android:height="24dp"
+	android:viewportWidth="24"
+	android:viewportHeight="24">
+
+	<!-- 箭头竖杆 -->
+	<path
+		android:fillColor="#FFFFFFFF"
+		android:pathData="M11,3h2v10h3l-4,4 -4,-4h3z" />
+
+	<!-- 底部横线（基座） -->
+	<path
+		android:fillColor="#FFFFFFFF"
+		android:pathData="M5,19h14v2H5z" />
+
+</vector>

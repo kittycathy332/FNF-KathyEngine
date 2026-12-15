@@ -7,6 +7,10 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.Paint;
+import android.graphics.drawable.Drawable;
 import android.os.Build;
 import android.os.Handler;
 import android.os.IBinder;
@@ -49,6 +53,7 @@ public class PredecodeService extends Service {
 	private String title;
 	private boolean running = false;
 	private long finishAt = -1;
+	private Bitmap largeIconCache = null;
 
 	@Override
 	public void onCreate() {
@@ -135,6 +140,67 @@ public class PredecodeService extends Service {
 		}
 	}
 
+	/**
+	 * 取得强调色（Material You）：Android 12+ 用系统从壁纸提取的 accent1_600，
+	 * 低版本或取色失败回退到固定青蓝。该色用于 largeIcon 圆底和通知进度条。
+	 */
+	private int getAccentColor() {
+		if (Build.VERSION.SDK_INT >= 31) {
+			try {
+				return getResources().getColor(android.R.color.system_accent1_600, null);
+			} catch (Throwable t) {}
+		}
+		return 0xFF2E8B8B;
+	}
+
+	/** 颜色是否偏亮（用于决定箭头画白还是画深，保证对比度） */
+	private static boolean isLight(int color) {
+		int r = android.graphics.Color.red(color);
+		int g = android.graphics.Color.green(color);
+		int b = android.graphics.Color.blue(color);
+		return (r * 299 + g * 587 + b * 114) / 1000 > 150;
+	}
+
+	/**
+	 * 通知卡片左侧的大图标（Android 12+ 卡片左侧强制显示 largeIcon/app icon，
+	 * smallIcon 只在状态栏）。ic_predecode 是纯白剪影，直接当 largeIcon 在浅色卡片上看不见，
+	 * 所以这里合成「强调色圆底 + 箭头」的位图；圆底取系统动态色，箭头按底色明暗选白/深。
+	 * 结果缓存复用，避免每次刷新通知都重绘。
+	 */
+	private Bitmap getLargeIcon() {
+		if (largeIconCache != null) return largeIconCache;
+		try {
+			int size = 96;
+			Bitmap bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+			Canvas canvas = new Canvas(bmp);
+
+			int accent = getAccentColor();
+			Paint bg = new Paint(Paint.ANTI_ALIAS_FLAG);
+			bg.setColor(accent);
+			canvas.drawCircle(size / 2f, size / 2f, size / 2f, bg);
+
+			Drawable arrow;
+			if (Build.VERSION.SDK_INT >= 21)
+				arrow = getResources().getDrawable(
+					com.kathyengine.data.R.drawable.ic_predecode, null);
+			else
+				arrow = getResources().getDrawable(
+					com.kathyengine.data.R.drawable.ic_predecode);
+			if (arrow != null) {
+				int pad = 22;
+				arrow.setBounds(pad, pad, size - pad, size - pad);
+				// 剪影资源本身是白色；底色偏亮时染深色，保证看得清
+				arrow.setColorFilter(isLight(accent) ? 0xFF1A1A1A : 0xFFFFFFFF,
+					android.graphics.PorterDuff.Mode.SRC_IN);
+				arrow.draw(canvas);
+			}
+			largeIconCache = bmp;
+		} catch (Throwable t) {
+			largeIconCache = null;
+		}
+		return largeIconCache;
+	}
+
 	private Notification buildNotification(int percent, int done, int total, boolean finished) {
 		android.content.Intent launch = getPackageManager().getLaunchIntentForPackage(getPackageName());
 		android.app.PendingIntent pi = null;
@@ -154,14 +220,17 @@ public class PredecodeService extends Service {
 		String text = finished
 			? (done + "/" + total)
 			: (percent + "%  (" + done + "/" + total + ")");
-		builder.setSmallIcon(android.R.drawable.stat_sys_download)
+		builder.setSmallIcon(com.kathyengine.data.R.drawable.ic_predecode)
+			.setLargeIcon(getLargeIcon())
 			.setContentTitle(title)
 			.setContentText(text)
 			.setProgress(100, finished ? 100 : Math.max(0, Math.min(100, percent)), false)
 			.setOngoing(!finished)
 			.setAutoCancel(false)
 			.setOnlyAlertOnce(true)
-			.setCategory(Notification.CATEGORY_PROGRESS);
+			.setCategory(Notification.CATEGORY_PROGRESS)
+			// 通知进度条/徽章跟随 Material You 动态色（API 21+；低版本忽略）
+			.setColor(getAccentColor());
 		if (Build.VERSION.SDK_INT < 26)
 			builder.setPriority(Notification.PRIORITY_LOW);
 		if (pi != null) builder.setContentIntent(pi);
