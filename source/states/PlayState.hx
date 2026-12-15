@@ -3472,6 +3472,7 @@ tempScore += '${lblScore}: ${songScore}';
 		// 无论 useOptimizedNoteLoading 选哪条路径，都先识别 SPAM，确保特调开关能独立生效。
 		detectSpamChart(sectionsData, songLength);
 		trace('[SPAM] setting=' + ClientPrefs.data.spamChartMode + ' effective=' + effectiveSpamTuning());
+		Song.memDiag('generateSong: detectSpamChart 之后');
 		var ghostNotesCaught:Int = 0;
 		var daBpm:Float = Conductor.bpm;
 
@@ -4357,6 +4358,7 @@ tempScore += '${lblScore}: ${songScore}';
 		}
 		trace('[OptimizedNoteLoading] preloaded main=' + __mainCount + ' sustain=' + __susCount
 			+ ' in ' + Math.round((Sys.time() - __optT0) * 1000) + 'ms');
+		Song.memDiag('generateSongOptimized: 预加载表建好（原始 sectionNotes 仍常驻）');
 
 		// SPAM 特调：把预加载数组重排成时间顺序。
 		// 垃圾谱面的音符常常乱序（段内时间来回跳、相邻段时间区间重叠），
@@ -4372,6 +4374,7 @@ tempScore += '${lblScore}: ${songScore}';
 				trace('[SPAM] 按时间重排预加载音符 ' + __sortedCount + ' 个，用时 '
 					+ Math.round((Sys.time() - __sortT0) * 1000) + 'ms');
 			}
+			Song.memDiag('generateSongOptimized: 时间重排完成（排序会产生第二份数组）');
 		}
 	}
 
@@ -10251,7 +10254,51 @@ ensureNoteLodBuffer(lodCols, lodStride);
 			hitSoundBackend = null;
 		}
 
+		// ===== 退出时释放音符大数组（跨局内存累加修复）=====
+		// 【全局改动说明】这段对所有谱面生效，但只做「断开引用 + 通知 GC」，
+		// 不触碰任何判定/计分/生成逻辑，正常游玩行为零改变。
+		//
+		// 背景：SPAM 谱每局有 1049 万颗的 unspawnNotesPreloaded，加上排序产生的
+		// 第二份数组、spawnedNotes 跟踪数组。这些是 PlayState 实例字段，理论上随
+		// state 销毁而回收；但 hxcpp 保守式 GC 不会立即回收，且 reserved 页只增不减，
+		// 实测每进一局 reserved 抬高 1.5GB（3.6G→4.0G→5.7G→7.2G），反复游玩逼近 10GB。
+		// 这里主动把大数组的元素与引用全部断开，让下一局开始前 GC 能真正回收，
+		// 避免峰值层层累加。普通谱面数组很小，清空无感。
+		clearBigNoteArrays();
+
 		super.destroy();
+	}
+
+	/**
+	 * 断开本局的大音符数组引用，便于 GC 回收。
+	 * 只在 PlayState.destroy() 调用；对普通谱面同样安全（数组本来就小）。
+	 */
+	private function clearBigNoteArrays():Void
+	{
+		#if cpp
+		trace('[MEM-CLEANUP] PlayState.destroy 触发，准备释放音符大数组');
+		Song.memDiag('destroy 清理前: unspawn=' + unspawnNotesPreloaded.length
+			+ ' spawned=' + spawnedNotes.length + ' pending=' + spamPendingCounts.length);
+		#end
+		// 逐元素置 null：hxcpp 的数组槽位仍持有对象引用，光 length=0 不够可靠
+		for (i in 0...unspawnNotesPreloaded.length) unspawnNotesPreloaded[i] = null;
+		for (i in 0...spawnedNotes.length) spawnedNotes[i] = null;
+		for (i in 0...spamPendingCounts.length) spamPendingCounts[i] = null;
+		for (i in 0...activeSustainNotes.length) activeSustainNotes[i] = null;
+		unspawnNotesPreloaded = [];
+		spawnedNotes = [];
+		spamPendingCounts = [];
+		activeSustainNotes = [];
+		// 注意：notes（FlxTypedGroup）交给 super.destroy() 正常销毁，这里只清纯数据数组。
+		#if cpp
+		// 通知 GC 立即回收一次：把本局释放的堆还给空闲池，压低 reserved 峰值。
+		// 只在 SPAM 谱做——普通谱面没必要，避免每次切场景都触发一次 GC 停顿。
+		if (effectiveSpamTuning())
+		{
+			try { cpp.vm.Gc.run(true); } catch (e:Dynamic) {}
+			Song.memDiag('destroy 清理后（GC 已运行）');
+		}
+		#end
 	}
 
 	var lastStepHit:Int = -1;

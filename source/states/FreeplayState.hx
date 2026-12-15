@@ -134,7 +134,10 @@ class FreeplayState extends MusicBeatState
 					var parsed:SwagSong = null;
 					try
 					{
-						parsed = Song.parseJSON(File.getContent(job.path), job.poop);
+						var raw:String = File.getContent(job.path);
+						Song.memDiag('[prefetch线程] ' + job.poop + ' 文件读入 ' + Math.round(raw.length / 1048576) + 'MB');
+						parsed = Song.parseJSON(raw, job.poop);
+						Song.memDiag('[prefetch线程] ' + job.poop + ' parse完成，放入缓存前');
 					}
 					catch (e:Dynamic)
 					{

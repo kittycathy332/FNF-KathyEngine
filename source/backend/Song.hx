@@ -634,12 +634,34 @@ class Song
 			return null;
 		}
 
+		memDiag('getChart: 文件已读入 ' + (rawData != null ? rawData.length + '字符(' + Math.round(rawData.length / 1048576) + 'MB)' : 'null') + ' path=' + _lastPath);
 		return rawData != null ? parseJSON(rawData, jsonInput) : null;
 	}
 
-	public static function parseJSON(rawData:String, ?nameForError:String = null, ?convertTo:String = 'psych_v1'):SwagSong
+/**
+ * SPAM 谱内存诊断：打印 hxcpp GC 的「存活估算」与「向系统预留」两个口径。
+ * 两者差异很大：USAGE 是上次 GC 后的存活量，RESERVED 只增不减，
+ * 任务管理器看到的 RSS 更接近 RESERVED。每个关键加载阶段打一次点，
+ * 就能看出 10GB 到底堆在哪一环。
+ */
+public static function memDiag(label:String):Void
+{
+	#if cpp
+	try
 	{
+		var usage:Float = cpp.vm.Gc.memInfo64(cpp.vm.Gc.MEM_INFO_USAGE) / 1048576;
+		var reserved:Float = cpp.vm.Gc.memInfo64(cpp.vm.Gc.MEM_INFO_RESERVED) / 1048576;
+		trace('[MEM] ' + label + '  usage=' + Math.round(usage) + 'MB  reserved=' + Math.round(reserved) + 'MB');
+	}
+	catch (e:Dynamic) {}
+	#end
+}
+
+public static function parseJSON(rawData:String, ?nameForError:String = null, ?convertTo:String = 'psych_v1'):SwagSong
+{
+		memDiag('parseJSON: Json.parse 之前');
 		var songJson:SwagSong = cast Json.parse(rawData);
+		memDiag('parseJSON: Json.parse 之后（原始对象树在内存）');
 		if(Reflect.hasField(songJson, 'song'))
 		{
 			var subSong:SwagSong = Reflect.field(songJson, 'song');
@@ -676,6 +698,8 @@ class Song
 		// 防御：谱面可能完全没有 notes 字段，避免 PlayState 遍历 SONG.notes 时 Null Object Reference 崩溃。
 		if (songJson.notes == null)
 			songJson.notes = [];
+
+		memDiag('parseJSON: 规范化完成（即将交给 PlayState）');
 
 		// 键数字段已在 convert() 之前由 normalizeKeyFields() 统一规范化：
 		//  - 双侧：mania = 玩家侧档位；keyCount = 玩家侧键数；两侧真值保留；
