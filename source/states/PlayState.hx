@@ -454,6 +454,12 @@ class PlayState extends MusicBeatState
 	public static var spamChartModeActive:Bool = false;
 	public static var spamChartNps:Float = 0;
 	public static var spamChartTotalNotes:Int = 0;
+	// 谱面统计缓存：detectSpamChart 遍历一次后供 shouldUseOptimizedLoading 复用，
+	// 避免对 1049 万音符重复全表扫描。sign 用 sectionsData 引用标识，换谱自动失效。
+	private static var _chartStatSectionsRef:Array<SwagSection> = null;
+	private static var _chartStatTotalNotes:Int = 0;
+	private static var _chartStatSectionCount:Int = 0;
+	private static var _chartStatLastStrum:Float = 0;
 
 	// ===== 像素采样 LOD 运行时状态 =====
 	// 每（侧, 列, 有符号屏幕桶）一个帧号戳：戳 == 当前帧号表示该桶本帧已有代表。
@@ -3470,7 +3476,9 @@ tempScore += '${lblScore}: ${songScore}';
 		var oldNote:Note = null;
 		var sectionsData:Array<SwagSection> = PlayState.SONG.notes;
 		// 无论 useOptimizedNoteLoading 选哪条路径，都先识别 SPAM，确保特调开关能独立生效。
+		var __detectT0:Float = Sys.time();
 		detectSpamChart(sectionsData, songLength);
+		trace('[PERF] detectSpamChart: ' + Math.round((Sys.time() - __detectT0) * 1000) + 'ms');
 		trace('[SPAM] setting=' + ClientPrefs.data.spamChartMode + ' effective=' + effectiveSpamTuning());
 		Song.memDiag('generateSong: detectSpamChart 之后');
 		var ghostNotesCaught:Int = 0;
@@ -3487,7 +3495,9 @@ tempScore += '${lblScore}: ${songScore}';
 		}
 		else if (setting.toUpperCase() == 'AUTO')
 		{
+			var __shouldT0:Float = Sys.time();
 			useOptimizedLoading = shouldUseOptimizedLoading(sectionsData, songLength);
+			trace('[PERF] shouldUseOptimizedLoading: ' + Math.round((Sys.time() - __shouldT0) * 1000) + 'ms');
 			trace('[OptimizedNoteLoading] setting=AUTO to ' + (useOptimizedLoading ? 'OPTIMIZED' : 'LEGACY'));
 		}
 		else
@@ -3736,11 +3746,13 @@ tempScore += '${lblScore}: ${songScore}';
 		if (sectionsData == null) return;
 
 		var totalNotes:Int = 0;
+		var sectionCount:Int = 0;
 		var lastStrumTimeMs:Float = 0;
 		for (i in 0...sectionsData.length)
 		{
 			var section:Dynamic = sectionsData[i];
 			if (section == null) continue;
+			sectionCount++;
 			var notesArr:Array<Dynamic> = Reflect.field(section, 'sectionNotes');
 			if (notesArr == null) continue;
 			totalNotes += notesArr.length;
@@ -3748,10 +3760,23 @@ tempScore += '${lblScore}: ${songScore}';
 			{
 				var noteArr:Dynamic = notesArr[j];
 				if (noteArr == null || noteArr.length < 1) continue;
-				var t:Float = Std.parseFloat(Std.string(noteArr[0]));
+				// 直接读取：原版这里写 Std.parseFloat(Std.string(noteArr[0]))，
+				// 对 1049 万音符每颗做「数字→字符串→数字」无用往返，单次全表扫描约数秒。
+				// noteArr[0] 从 Json.parse 出来就是 Float，直接判定类型取值，结果完全一致。
+				var t:Float = 0;
+				var v:Dynamic = noteArr[0];
+				if (Std.isOfType(v, Float)) t = v;
+				else if (Std.isOfType(v, Int)) t = v;
+				else t = Std.parseFloat(Std.string(v)); // 极端非数字兜底，保持原行为
 				if (!Math.isNaN(t) && t > lastStrumTimeMs) lastStrumTimeMs = t;
 			}
 		}
+
+		// 缓存统计供 shouldUseOptimizedLoading 复用（同一份 sectionsData 引用）
+		_chartStatSectionsRef = sectionsData;
+		_chartStatTotalNotes = totalNotes;
+		_chartStatSectionCount = sectionCount;
+		_chartStatLastStrum = lastStrumTimeMs;
 
 		spamChartTotalNotes = totalNotes;
 		var seconds:Float = (msLen > 0) ? msLen / 1000.0 : (lastStrumTimeMs + 2000.0) / 1000.0;
@@ -3768,7 +3793,15 @@ tempScore += '${lblScore}: ${songScore}';
 		var totalSections:Int = 0;
 		var lastStrumTimeMs:Float = 0;
 
-		if (sectionsData != null)
+		// 复用 detectSpamChart 刚算过的统计：它就在几行前用同一份 sectionsData 遍历过，
+		// 原本这里再全表扫描一遍（1049 万音符 × Std.string/parseFloat）纯属重复耗时。
+		if (_chartStatSectionsRef == sectionsData && sectionsData != null)
+		{
+			totalNotes = _chartStatTotalNotes;
+			totalSections = _chartStatSectionCount;
+			lastStrumTimeMs = _chartStatLastStrum;
+		}
+		else if (sectionsData != null)
 		{
 			for (i in 0...sectionsData.length)
 			{
@@ -3782,7 +3815,8 @@ tempScore += '${lblScore}: ${songScore}';
 				{
 					var noteArr:Array<Dynamic> = notes[j];
 					if (noteArr == null || noteArr.length < 1) continue;
-					var t:Float = Std.parseFloat(Std.string(noteArr[0]));
+					var v:Dynamic = noteArr[0];
+					var t:Float = Std.isOfType(v, Float) || Std.isOfType(v, Int) ? v : Std.parseFloat(Std.string(v));
 					if (!Math.isNaN(t) && t > lastStrumTimeMs)
 						lastStrumTimeMs = t;
 				}

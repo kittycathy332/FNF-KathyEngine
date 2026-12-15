@@ -660,7 +660,12 @@ public static function memDiag(label:String):Void
 public static function parseJSON(rawData:String, ?nameForError:String = null, ?convertTo:String = 'psych_v1'):SwagSong
 {
 		memDiag('parseJSON: Json.parse 之前');
+		var __parseT0:Float = Sys.time();
+		// 流式解析器（SpamChartParser）已撤销：后台/快速解析会把巨大对象树塞进与主线程
+		// 共享的 GC 堆，mark 阶段连主线程一起停顿，实测卡在「后台解析中」数分钟进不去。
+		// 回到标准同步 Json.parse（配合 Freeplay 的转谱提示，至少玩家知道在加载）。
 		var songJson:SwagSong = cast Json.parse(rawData);
+		trace('[PERF] Json.parse 耗时: ' + Math.round((Sys.time() - __parseT0) * 1000) + 'ms');
 		memDiag('parseJSON: Json.parse 之后（原始对象树在内存）');
 		if(Reflect.hasField(songJson, 'song'))
 		{
