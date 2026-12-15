@@ -76,6 +76,12 @@ class PredecodeToolState extends MusicBeatState
 	var started:Bool = false;
 	var startStamp:Float = 0;
 	var finishReported:Bool = false;
+
+	// 通知栏节流（仅 Android）：记录上次推送的百分比与时间
+	var lastNotifPercent:Int = -1;
+	var lastNotifStamp:Float = 0;
+	var notifActive:Bool = false;
+	static inline var NOTIF_INTERVAL:Float = 0.5;
 	#end
 
 	override function create()
@@ -353,6 +359,18 @@ class PredecodeToolState extends MusicBeatState
 			var ratio:Float = t > 0 ? d / t : 0;
 			bar.setProgress(ratio);
 
+			// 系统通知栏（仅 Android）：主线程节流推送，避免每帧 JNI
+			#if android
+			var percent:Int = Std.int(Math.round(ratio * 100));
+			var nowStamp:Float = haxe.Timer.stamp();
+			if (!fin && (percent != lastNotifPercent || nowStamp - lastNotifStamp >= NOTIF_INTERVAL))
+			{
+				pushProgressNotification(percent, d, t);
+				lastNotifPercent = percent;
+				lastNotifStamp = nowStamp;
+			}
+			#end
+
 			statusText.text = Language.getWithFallback('predecode_tool_progress', 'Processed {0} / {1}   (cached {2})', ['$d', '$t', '$s']);
 			if (d > 0 && !fin)
 			{
@@ -371,6 +389,15 @@ class PredecodeToolState extends MusicBeatState
 				statusText.text = Language.getWithFallback('predecode_tool_done', 'Done. Enable "Use predecoded cache" in Graphics settings.');
 				detailText.text = '';
 				showEnableButton();
+				#if android
+				// 完成态显示 100%，稍后自动收起通知
+				pushProgressNotification(100, totalCount, totalCount);
+				notifActive = true;
+				haxe.Timer.delay(function() {
+					hideProgressNotification();
+					notifActive = false;
+				}, 4000);
+				#end
 			}
 			return;
 		}
@@ -379,6 +406,23 @@ class PredecodeToolState extends MusicBeatState
 	}
 
 	#if sys
+	#if android
+	/** 推送进度通知（桌面无副作用） */
+	function pushProgressNotification(percent:Int, done:Int, total:Int):Void
+	{
+		var title:String = Language.getWithFallback('predecode_tool_notif_title', 'Atlas predecode');
+		var content:String = Language.getWithFallback('predecode_tool_notif_progress', '{0}%  ({1}/{2})',
+			['' + percent, '' + done, '' + total]);
+		notifActive = true;
+		mobile.backend.MobileUtil.showProgressNotification(title, content, percent);
+	}
+
+	function hideProgressNotification():Void
+	{
+		mobile.backend.MobileUtil.hideProgressNotification();
+	}
+	#end
+
 	function showEnableButton():Void
 	{
 		if (enableButton != null) return;
@@ -398,6 +442,9 @@ class PredecodeToolState extends MusicBeatState
 		statusText.text = Language.getWithFallback('predecode_tool_cleared', 'Cleared {0} cache files.', ['' + n]);
 		detailText.text = '';
 		bar.reset();
+		#if android
+		if (notifActive) { hideProgressNotification(); notifActive = false; }
+		#end
 		if (enableButton != null) { Screen.instance.removeComponent(enableButton); uiComponents.remove(enableButton); enableButton.destroy(); enableButton = null; }
 	}
 
@@ -413,6 +460,13 @@ class PredecodeToolState extends MusicBeatState
 		started = true;
 		finishReported = false;
 		startStamp = haxe.Timer.stamp();
+		lastNotifPercent = -1;
+		lastNotifStamp = 0;
+		#if android
+		// 通知是增强功能：无权限时请求一次，但不阻塞预解码任务
+		if (!mobile.backend.MobileUtil.hasNotificationPermission())
+			mobile.backend.MobileUtil.requestNotificationPermission();
+		#end
 		statusText.text = Language.getWithFallback('predecode_tool_scanning', 'Scanning images...');
 		detailText.text = '';
 		bar.reset();
@@ -512,6 +566,9 @@ class PredecodeToolState extends MusicBeatState
 
 	function close()
 	{
+		#if android
+		if (notifActive) { mobile.backend.MobileUtil.hideProgressNotification(); notifActive = false; }
+		#end
 		for (c in uiComponents)
 		{
 			try Screen.instance.removeComponent(c) catch (e:Dynamic) {}
@@ -523,6 +580,9 @@ class PredecodeToolState extends MusicBeatState
 
 	override function destroy()
 	{
+		#if android
+		if (notifActive) { mobile.backend.MobileUtil.hideProgressNotification(); notifActive = false; }
+		#end
 		for (c in uiComponents)
 		{
 			try Screen.instance.removeComponent(c) catch (e:Dynamic) {}

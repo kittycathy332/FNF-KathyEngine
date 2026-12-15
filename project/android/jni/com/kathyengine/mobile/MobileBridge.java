@@ -52,6 +52,155 @@ public class MobileBridge {
 		});
 	}
 
+	// ------------------------------------------------------------------
+	// 常驻进度通知（预解码等后台耗时任务用）
+	// ------------------------------------------------------------------
+	private static final String PROGRESS_CHANNEL_ID = "kathyengine_progress";
+	private static final int PROGRESS_NOTIFICATION_ID = 0x4B544845; // "KTHE"
+
+	/**
+	 * 通知当前能否显示（覆盖 minSdk=24 / Android 7 → 最新）：
+	 * - API 24+（正好是本作最低版本）：用户可在系统设置关掉本应用全部通知，
+	 *   用 areNotificationsEnabled() 判断；
+	 * - API 26+：用户还能单独禁用某个 channel，检测 IMPORTANCE_NONE；
+	 * - API 33+（Android 13）：另需 POST_NOTIFICATIONS 运行时权限。
+	 * 任一检查异常时保守返回 true，让通知照常尝试，避免误屏蔽。
+	 */
+	public static boolean hasNotificationPermission() {
+		Context c = ctx();
+		if (c == null) return false;
+		try {
+			android.app.NotificationManager nm = (android.app.NotificationManager)
+				c.getSystemService(Context.NOTIFICATION_SERVICE);
+			if (nm != null) {
+				// app 级通知总开关（API 24+）
+				if (!nm.areNotificationsEnabled()) return false;
+				// 本进度 channel 被用户单独关闭（API 26+）
+				if (android.os.Build.VERSION.SDK_INT >= 26) {
+					android.app.NotificationChannel ch = nm.getNotificationChannel(PROGRESS_CHANNEL_ID);
+					if (ch != null && ch.getImportance() == android.app.NotificationManager.IMPORTANCE_NONE)
+						return false;
+				}
+			}
+			// Android 13+ 运行时权限
+			if (android.os.Build.VERSION.SDK_INT >= 33) {
+				return c.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+					== PackageManager.PERMISSION_GRANTED;
+			}
+			return true;
+		} catch (Throwable t) {
+			return true;
+		}
+	}
+
+	/** 请求通知权限（Android 13+；需在 Activity 上下文调用） */
+	public static void requestNotificationPermission() {
+		if (android.os.Build.VERSION.SDK_INT < 33) return;
+		Activity a = activity();
+		if (a == null || hasNotificationPermission()) return;
+		try {
+			a.requestPermissions(new String[] { android.Manifest.permission.POST_NOTIFICATIONS }, 0x4E4F54); // "NOT"
+		} catch (Throwable t) {
+			t.printStackTrace();
+		}
+	}
+
+	private static void ensureProgressChannel(Context c) {
+		if (android.os.Build.VERSION.SDK_INT < 26) return;
+		try {
+			android.app.NotificationManager nm =
+				(android.app.NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+			if (nm == null) return;
+			android.app.NotificationChannel ch = nm.getNotificationChannel(PROGRESS_CHANNEL_ID);
+			if (ch == null) {
+				ch = new android.app.NotificationChannel(PROGRESS_CHANNEL_ID, "Background tasks",
+					android.app.NotificationManager.IMPORTANCE_LOW);
+				ch.setDescription("Persistent progress for long-running tasks");
+				ch.setSound(null, null);
+				ch.enableVibration(false);
+				nm.createNotificationChannel(ch);
+			}
+		} catch (Throwable t) {
+			t.printStackTrace();
+		}
+	}
+
+	/**
+	 * 显示/更新常驻进度通知。percent 0-100；title/content 可为空串。
+	 * 点击通知会拉起本应用（回到游戏）。无通知权限时静默忽略。
+	 */
+	public static void showProgressNotification(final String title,
+			final String content, final int percent) {
+		Context c = ctx();
+		if (c == null || !hasNotificationPermission()) return;
+		new Handler(Looper.getMainLooper()).post(new Runnable() {
+			@Override
+			public void run() {
+				try {
+					ensureProgressChannel(c);
+					android.app.NotificationManager nm =
+						(android.app.NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+					if (nm == null) return;
+
+					// 点击回到游戏
+					android.content.Intent launch = c.getPackageManager()
+						.getLaunchIntentForPackage(c.getPackageName());
+					android.app.PendingIntent pi = null;
+					if (launch != null) {
+						int flags = android.app.PendingIntent.FLAG_UPDATE_CURRENT;
+						if (android.os.Build.VERSION.SDK_INT >= 23) flags |= android.app.PendingIntent.FLAG_IMMUTABLE;
+						launch.addFlags(android.content.Intent.FLAG_ACTIVITY_SINGLE_TOP);
+						pi = android.app.PendingIntent.getActivity(c, 0, launch, flags);
+					}
+
+					// smallIcon 必须是指定的系统资源，否则通知无法显示
+					int icon = android.R.drawable.stat_sys_download;
+					android.app.Notification.Builder builder;
+					if (android.os.Build.VERSION.SDK_INT >= 26) {
+						builder = new android.app.Notification.Builder(c, PROGRESS_CHANNEL_ID);
+					} else {
+						builder = new android.app.Notification.Builder(c);
+					}
+					String t = (title == null || title.length() == 0) ? "Background task" : title;
+					String txt = (content == null) ? "" : content;
+					builder.setSmallIcon(icon)
+						.setContentTitle(t)
+						.setContentText(txt)
+						.setProgress(100, Math.max(0, Math.min(100, percent)), percent >= 100)
+						.setOngoing(true)
+						.setAutoCancel(false)
+						.setOnlyAlertOnce(true)
+						.setCategory(android.app.Notification.CATEGORY_PROGRESS);
+					// Android 7/7.1 没有通知渠道，用 priority 达到同样的静默效果（API 26+ 忽略）
+					if (android.os.Build.VERSION.SDK_INT < 26)
+						builder.setPriority(android.app.Notification.PRIORITY_LOW);
+					if (pi != null) builder.setContentIntent(pi);
+					nm.notify(PROGRESS_NOTIFICATION_ID, builder.build());
+				} catch (Throwable t) {
+					t.printStackTrace();
+				}
+			}
+		});
+	}
+
+	/** 取消常驻进度通知 */
+	public static void hideProgressNotification() {
+		Context c = ctx();
+		if (c == null) return;
+		new Handler(Looper.getMainLooper()).post(new Runnable() {
+			@Override
+			public void run() {
+				try {
+					android.app.NotificationManager nm =
+						(android.app.NotificationManager) c.getSystemService(Context.NOTIFICATION_SERVICE);
+					if (nm != null) nm.cancel(PROGRESS_NOTIFICATION_ID);
+				} catch (Throwable t) {
+					t.printStackTrace();
+				}
+			}
+		});
+	}
+
 	/** 常亮屏幕 */
 	public static void setKeepScreenOn(final boolean on) {
 		Activity a = activity();

@@ -909,5 +909,7 @@
     "predecode_tool_select_all": "全選",
     "predecode_tool_deselect_all": "全不選",
     "predecode_tool_base_only": "僅基礎",
-    "predecode_tool_none_selected": "未選擇任何目標。"
+    "predecode_tool_none_selected": "未選擇任何目標。",
+    "predecode_tool_notif_title": "圖集預解碼",
+    "predecode_tool_notif_progress": "{0}%  ({1}/{2})"
 }

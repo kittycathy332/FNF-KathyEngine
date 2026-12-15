@@ -358,4 +358,75 @@ class MobileUtil
 		return false;
 		#end
 	}
+
+	// ------------------------------------------------------------------
+	// 常驻进度通知（Android 13+ 需 POST_NOTIFICATIONS 权限）
+	// 桌面/iOS 全部降级为中性实现，保证同一套代码跨平台编译。
+	// ------------------------------------------------------------------
+
+	/** 是否拥有通知权限（Android 13+ 需运行时授权；低版本与桌面恒 true） */
+	public static function hasNotificationPermission():Bool
+	{
+		#if android
+		try
+		{
+			return JNICache.createStaticMethod('com/kathyengine/mobile/MobileBridge', 'hasNotificationPermission', '()Z')();
+		}
+		catch (e:Dynamic)
+		{
+			return false;
+		}
+		#else
+		return true;
+		#end
+	}
+
+	/** 请求通知权限（Android 13+），桌面无操作 */
+	public static function requestNotificationPermission():Void
+	{
+		#if android
+		try
+		{
+			JNICache.createStaticMethod('com/kathyengine/mobile/MobileBridge', 'requestNotificationPermission', '()V')();
+		}
+		catch (e:Dynamic)
+		{
+			trace('[MobileUtil] requestNotificationPermission failed: ' + Std.string(e));
+		}
+		#end
+	}
+
+	/**
+	 * 显示/更新常驻进度通知。percent 0-100；title/content 可为空。
+	 * 无权限时静默忽略，不会抛异常。
+	 */
+	public static function showProgressNotification(title:String, content:String, percent:Int):Void
+	{
+		#if android
+		try
+		{
+			JNICache.createStaticMethod('com/kathyengine/mobile/MobileBridge', 'showProgressNotification',
+				'(Ljava/lang/String;Ljava/lang/String;I)V')(title, content, percent);
+		}
+		catch (e:Dynamic)
+		{
+			trace('[MobileUtil] showProgressNotification failed: ' + Std.string(e));
+		}
+		#end
+	}
+
+	/** 取消常驻进度通知 */
+	public static function hideProgressNotification():Void
+	{
+		#if android
+		try
+		{
+			JNICache.createStaticMethod('com/kathyengine/mobile/MobileBridge', 'hideProgressNotification', '()V')();
+		}
+		catch (e:Dynamic)
+		{
+			trace('[MobileUtil] hideProgressNotification failed: ' + Std.string(e));
+		}
+		#end
+	}
 }
