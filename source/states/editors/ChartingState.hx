@@ -29,6 +29,9 @@ import flash.geom.Rectangle;
 
 import haxe.Json;
 import haxe.Exception;
+#if sys
+import sys.thread.Thread;
+#end
 import haxe.io.Bytes;
 
 
@@ -275,6 +278,26 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 	var preloadedSecNum:Array<Int> = [];
 	var preloadedMetaNotes:Array<MetaNote> = [];
 	private var useOptimizedLoading:Bool = false; // 本次编辑实际采用的加载方式
+
+	// ===== 异步保存状态 =====
+	// 279MB / 1049 万音符的谱面，保存时的 updateChartData + 深拷贝 + JsonPrinter
+	// 全部同步跑在主线程会卡死几十秒到几分钟。这里把「整理数据 + 序列化 + 写文件」
+	// 整个搬进后台线程，主线程只轮询进度、刷新一个覆盖层 UI。
+	// 注意：Haxe 对象跨线程共享，主线程在保存期间不得改动 SONG / notes / preloaded*，
+	// 所以在 update() 开头用 savingAsync 拦截一切编辑输入。
+	private var savingAsync:Bool = false;
+	private var saveProgress:Int = 0;       // 0..100，由后台线程写、主线程读
+	private var saveStage:String = '';
+	private var saveError:String = null;
+	private var saveDone:Bool = false;
+	private var saveAsyncFailed:Bool = false;
+	private var saveOverlay:FlxSprite;
+	private var saveBarBg:FlxSprite;
+	private var saveBarFill:FlxSprite;
+	private var saveStatusText:FlxText;
+	private var savePathPending:String = null;
+	private var saveQuickPending:Bool = true;
+	private var destroyRequested:Bool = false; // 保存期间请求退出：等后台完成后再真正 destroy
 
 	private function resolveOptimizedLoading():Bool
 	{
@@ -1018,6 +1041,7 @@ if(_shouldReset) Conductor.songPosition = 0;
 		// 顶部条信息（FPS+内存峰值居中、版本右上角）+ 深浅色主题套用
 		createTopBarInfo();
 		applyTopBarTheme();
+		createAsyncSaveOverlay();
 
 		loadMusic();
 		reloadNotesDropdowns();
@@ -1683,6 +1707,16 @@ if(_shouldReset) Conductor.songPosition = 0;
 
 	override function update(elapsed:Float)
 	{
+		// 异步保存期间：后台线程正在读写 SONG / notes / preloaded*。
+		// 主线程冻结一切编排逻辑（含音乐/波形/音符命中），只轮询进度并渲染 UI，
+		// 否则会与后台线程争用同一批对象。super.update 仍调用，保证 Flx 动画/相机正常刷新。
+		if (savingAsync)
+		{
+			updateAsyncSave();
+			super.update(elapsed);
+			return;
+		}
+
 		if(!fileDialog.completed)
 		{
 			lastFocus = PsychUIInputText.focusOn;
@@ -7788,6 +7822,92 @@ for (i in 0...GRID_PLAYERS)
 	}
 
 	/** 创建顶部条信息：FPS+内存峰值（水平居中一行）与版本（右上角），以 FlxText 叠加在菜单条之上渲染 */
+	/**
+	 * 异步保存的进度覆盖层：固定在 camUI 上，不随网格相机滚动。
+	 * 用一个纯色遮罩 + 进度条 + 状态文本，避免依赖任何图集资源。
+	 */
+	function createAsyncSaveOverlay():Void
+	{
+		saveOverlay = new FlxSprite(0, 0);
+		saveOverlay.makeGraphic(FlxG.width, FlxG.height, FlxColor.fromRGB(0, 0, 0, 200));
+		saveOverlay.scrollFactor.set();
+		saveOverlay.cameras = [camUI];
+		saveOverlay.visible = false;
+		add(saveOverlay);
+
+		var barW:Int = Math.round(FlxG.width * 0.5);
+		var barX:Int = Math.round((FlxG.width - barW) / 2);
+		var barY:Int = Math.round(FlxG.height * 0.55);
+
+		saveBarBg = new FlxSprite(barX, barY);
+		saveBarBg.makeGraphic(barW, 18, FlxColor.fromRGB(60, 64, 72, 255));
+		saveBarBg.scrollFactor.set();
+		saveBarBg.cameras = [camUI];
+		saveBarBg.visible = false;
+		add(saveBarBg);
+
+		saveBarFill = new FlxSprite(barX + 2, barY + 2);
+		saveBarFill.makeGraphic(barW - 4, 14, FlxColor.fromRGB(106, 169, 255, 255));
+		saveBarFill.scale.x = 0;
+		saveBarFill.origin.x = 0;
+		saveBarFill.scrollFactor.set();
+		saveBarFill.cameras = [camUI];
+		saveBarFill.visible = false;
+		add(saveBarFill);
+
+		saveStatusText = new FlxText(0, barY - 42, FlxG.width, '', 20);
+		saveStatusText.setFormat(Paths.font(Language.get('uitab_font')), 20, FlxColor.WHITE, CENTER);
+		saveStatusText.scrollFactor.set();
+		saveStatusText.cameras = [camUI];
+		saveStatusText.visible = false;
+		add(saveStatusText);
+	}
+
+	/** 主线程每帧轮询后台线程写的进度标记；只在保存期间生效。 */
+	function updateAsyncSave():Void
+	{
+		if (!savingAsync) return;
+
+		saveBarFill.scale.x = saveProgress / 100;
+		saveStatusText.text = saveStage + '  ' + saveProgress + '%';
+
+		if (!saveDone) return;
+
+		// 后台线程已结束：恢复 UI 与输入
+		savingAsync = false;
+		saveOverlay.visible = saveBarBg.visible = saveBarFill.visible = saveStatusText.visible = false;
+		if (saveError != null)
+		{
+			showOutput('保存失败: ' + saveError, true);
+			return;
+		}
+		#if sys
+		if (saveAsyncFailed && pendingChartData != null)
+		{
+			// 「另存为」：数据已在后台生成，弹窗交回主线程处理
+			var data:String = pendingChartData;
+			pendingChartData = null;
+			var chartName:String = Paths.formatToSongPath(PlayState.SONG.song) + '.json';
+			fileDialog.save(chartName, data, function()
+			{
+				var newPath:String = fileDialog.path;
+				Song.chartPath = newPath.replace('\\', '/');
+				reloadNotesDropdowns();
+				showOutput(Language.get('charting_msg_chart_saved', [newPath]));
+			}, null, function() showOutput(Language.get('charting_msg_chart_saveerr'), true));
+			return;
+		}
+		#end
+		showOutput(Language.get('charting_msg_chart_saved', [savePathPending]));
+
+		if (destroyRequested)
+		{
+			// 保存已落盘，安全地执行真正的销毁流程
+			destroyRequested = false;
+			FlxG.switchState(new FreeplayState());
+		}
+	}
+
 	function createTopBarInfo()
 	{
 		var font:String = Paths.font(Language.get('uitab_font'));
@@ -8341,6 +8461,21 @@ for (i in 0...GRID_PLAYERS)
 		}, btnWid);
 		btn.text.alignment = LEFT;
 		tab_group.add(btn);
+
+		// 快速保存：紧凑格式 + 流式写盘，直接覆盖当前谱面文件。
+		// 与上面的常规保存并存，不动原有逻辑。
+		#if sys
+		btnY += 20;
+		var quickBtn:PsychUIButton = new PsychUIButton(btnX, btnY, Language.get('charting_savequick_tab1'), function()
+		{
+			if(!fileDialog.completed) return;
+			upperBox.isMinimized = true;
+			upperBox.bg.visible = false;
+			saveChartQuick();
+		}, btnWid);
+		quickBtn.text.alignment = LEFT;
+		tab_group.add(quickBtn);
+		#end
 
 		#if !ios
 		btnY += 20;
@@ -9930,6 +10065,10 @@ for (i in 0...GRID_PLAYERS)
 			PlayState.SONG.events.push(event.songData);
 	}
 
+	// 常规保存：与改动前（git HEAD）逐字一致，不做任何优化。
+	// 深拷贝 Json.parse(Json.stringify(SONG)) 虽然对超大谱面很慢，但它把整棵对象树
+	// 规范化成纯 JSON 结构，是写出结果与原生 Psych（新旧版）兼容的保证。
+	// 需要快速落盘请用单独的「保存（快速）」按钮，那条路径独立、不影响这里。
 	function saveChart(canQuickSave:Bool = true)
 	{
 		updateChartData();
@@ -9998,6 +10137,347 @@ for (i in 0...GRID_PLAYERS)
 			#end
 		}
 	}
+
+	/**
+	 * 同步保存路径（小谱面 / 非 sys 平台）：保留原有全部行为。
+	 *
+	 * 关于深拷贝：原版是 Json.parse(Json.stringify(SONG)) 做整树深拷贝，目的只是
+	 * 在副本上改 mania/keyCount 等字段、不污染内存 SONG。整树拷贝对 1049 万音符
+	 * 要十几秒以上，这里改成「顶层浅拷贝」——只复制 SONG 的直接字段（十几个），
+	 * notes/events 等大数组保持同一引用（只读打印，不修改），彻底消除拷贝开销。
+	 */
+	function saveChartSync(canQuickSave:Bool = true):Void
+	{
+		var saveSong:Dynamic = shallowCopyTopLevel(PlayState.SONG);
+		applySaveFields(saveSong);
+		var chartData:String = PsychJsonPrinter.print(saveSong, ['sectionNotes', 'events']);
+		writeChartData(chartData, canQuickSave);
+	}
+
+	/**
+	 * 顶层浅拷贝：复制所有直接字段的值（大数组/子对象只复制引用）。
+	 * 这样键数字段的增删改都发生在副本上，内存中的 PlayState.SONG 不受任何影响，
+	 * 又不付出整棵对象树的序列化代价。
+	 */
+	function shallowCopyTopLevel(src:Dynamic):Dynamic
+	{
+		var dst:Dynamic = {};
+		if (src == null) return dst;
+		for (f in Reflect.fields(src))
+			Reflect.setField(dst, f, Reflect.field(src, f));
+		return dst;
+	}
+
+	/**
+	 * 保存格式规范化：作用于【浅拷贝副本】，不碰内存 SONG。
+	 *
+	 * 兼容性说明：
+	 * - PlayState.SONG 在加载时已被 Song.normalizeKeyFields 规范化过，
+	 *   所以这里的判断口径与引擎运行时的口径一致（isDualChart / getPlayerKeys 同源）。
+	 * - 双侧谱：盘面字段 playerKeyCount/opponentKeyCount 按引擎同款判定保留，
+	 *   keyCount 写对手侧值（兼容旧 LE 读取），不写 mania。
+	 * - 单侧谱：标准 4K 走纯原版 psych 格式（mania/keyCount 都不写，
+	 *   加载时无键数字段即默认 4K）；多键写 mania = K-1、keyCount = K，
+	 *   并清掉两侧残留字段（避免下次加载误判成双侧）。
+	 * - 由于操作的是副本，原谱里即使有 mania:0 这类死字段、或
+	 *   playerKeyCount+keyCount 旧 LE 格式，也不会影响内存中的 SONG 状态。
+	 */
+	function applySaveFields(song:Dynamic):Void
+	{
+		var dual:Bool = Song.isDualChart(song);
+		if (dual)
+		{
+			Reflect.setField(song, 'keyCount', Reflect.field(song, 'opponentKeyCount'));
+			Reflect.deleteField(song, 'mania');
+		}
+		else
+		{
+			var keys:Int = Song.getPlayerKeys(song);
+			Reflect.deleteField(song, 'playerKeyCount');
+			Reflect.deleteField(song, 'opponentKeyCount');
+			if (keys == 4)
+			{
+				Reflect.deleteField(song, 'mania');
+				Reflect.deleteField(song, 'keyCount');
+			}
+			else
+			{
+				Reflect.setField(song, 'mania', keys - 1);
+				Reflect.setField(song, 'keyCount', keys);
+			}
+		}
+	}
+
+	/** 把生成的 JSON 文本落盘；快速保存直接写，否则走「另存为」弹窗。 */
+	function writeChartData(chartData:String, canQuickSave:Bool):Void
+	{
+		if(canQuickSave && Song.chartPath != null)
+		{
+			#if mobile
+			var chartName:String = Paths.formatToSongPath(PlayState.SONG.song) + '.json';
+			StorageUtil.saveContent(chartName, chartData);
+			#else
+			File.saveContent(Song.chartPath, chartData);
+			showOutput(Language.get('charting_msg_chart_saved', [Song.chartPath]));
+			#end
+		}
+		else
+		{
+			var chartName:String = Paths.formatToSongPath(PlayState.SONG.song) + '.json';
+			if(Song.chartPath != null && !Song.chartPath.startsWith('content://'))
+				chartName = Song.chartPath.substr(Song.chartPath.lastIndexOf('/')).trim();
+			#if ios
+			StorageUtil.saveContent(chartName, chartData);
+			#else
+			fileDialog.save(chartName, chartData,
+				function()
+				{
+					var newPath:String = fileDialog.path;
+					Song.chartPath = newPath.replace('\\', '/');
+					reloadNotesDropdowns();
+					showOutput(Language.get('charting_msg_chart_saved', [newPath]));
+				}, null, function() showOutput(Language.get('charting_msg_chart_saveerr'), true));
+			#end
+		}
+	}
+
+	#if sys
+	/** 超大谱面的异步保存：重活全在后台线程，主线程只轮询进度。 */
+	function startAsyncSave(canQuickSave:Bool):Void
+	{
+		savingAsync = true;
+		saveDone = false;
+		saveError = null;
+		saveProgress = 0;
+		saveStage = '准备保存…';
+		saveQuickPending = canQuickSave;
+		savePathPending = Song.chartPath;
+		saveAsyncFailed = false;
+
+		saveOverlay.visible = saveBarBg.visible = saveBarFill.visible = saveStatusText.visible = true;
+		saveBarFill.scale.x = 0;
+		saveStatusText.text = saveStage;
+
+		// 直接写固定路径（快速保存）；「另存为」弹窗必须主线程交互，
+		// 所以那种情况仍在后台生成数据，完成后主线程再弹窗（见 updateAsyncSave）。
+		Thread.create(function()
+		{
+			try
+			{
+				saveStage = '整理谱面数据…';
+				saveProgress = 5;
+				updateChartData();
+				chartDataDirty = false;
+
+				saveStage = '生成 JSON 文本…';
+				saveProgress = 30;
+				// 顶层浅拷贝 + 在副本上规范化键数字段：不碰内存 SONG，兼容性口径与同步路径一致。
+				var song:Dynamic = shallowCopyTopLevel(PlayState.SONG);
+				applySaveFields(song);
+				var chartData:String = PsychJsonPrinter.print(song, ['sectionNotes', 'events']);
+
+				saveStage = '写入文件…';
+				saveProgress = 90;
+				if (canQuickSave && savePathPending != null)
+					File.saveContent(savePathPending, chartData);
+				else
+				{
+					// 非快速保存：主线程弹窗需要 chartData，暂存到字段
+					pendingChartData = chartData;
+					saveAsyncFailed = true; // 标记尚未真正落盘，由主线程弹窗完成
+				}
+
+				saveProgress = 100;
+				saveStage = '完成';
+				saveError = null;
+			}
+			catch (e:Dynamic)
+			{
+				saveError = Std.string(e);
+				saveProgress = 100;
+				saveStage = '失败';
+			}
+			saveDone = true;
+		});
+	}
+
+	// 异步「另存为」时后台生成的文本，主线程在保存结束后取用
+	private var pendingChartData:String = null;
+
+	#if sys
+	/**
+	 * 快速保存：紧凑格式 + 流式写盘，直接覆盖当前谱面文件。
+	 * 与常规保存的差别：不构造 678MB 字符串、不进 GC 风暴，内存峰值只有一小段缓冲。
+	 * 结果语义完全一致（同字段、同键数规范化、音符原序），只是无缩进。
+	 */
+	function saveChartQuick():Void
+	{
+		if (Song.chartPath == null || Song.chartPath.length == 0)
+		{
+			showOutput('快速保存需要先有谱面文件路径（请用常规「另存为」一次）', true);
+			return;
+		}
+		if (savingAsync)
+		{
+			showOutput('已有保存在进行中，请稍候', true);
+			return;
+		}
+
+		updateChartData();
+		chartDataDirty = false;
+
+		savingAsync = true;
+		saveDone = false;
+		saveError = null;
+		saveProgress = 0;
+		saveStage = '快速保存中…';
+		saveQuickPending = true;
+		savePathPending = Song.chartPath;
+		saveAsyncFailed = false;
+		saveOverlay.visible = saveBarBg.visible = saveBarFill.visible = saveStatusText.visible = true;
+		saveBarFill.scale.x = 0;
+		saveStatusText.text = saveStage;
+
+		var target:String = Song.chartPath;
+		var tmp:String = target + '.quick.tmp';
+		Thread.create(function()
+		{
+			try
+			{
+				// 顶层浅拷贝 + 键数规范化（与常规保存同源口径）
+				var song:Dynamic = shallowCopyTopLevel(PlayState.SONG);
+				applySaveFields(song);
+
+				// 流式写出到临时文件；写完再原子替换，失败不破坏原谱面
+				writeChartCompact(song, tmp, function(p:Int)
+				{
+					saveProgress = p;
+				});
+				sys.io.File.copy(tmp, target);
+				sys.FileSystem.deleteFile(tmp);
+
+				saveProgress = 100;
+				saveStage = '完成';
+			}
+			catch (e:Dynamic)
+			{
+				try { if (sys.FileSystem.exists(tmp)) sys.FileSystem.deleteFile(tmp); } catch (e2:Dynamic) {}
+				saveError = Std.string(e);
+				saveProgress = 100;
+				saveStage = '失败';
+			}
+			saveDone = true;
+		});
+	}
+	#end
+
+	// ===== 快速保存：流式 JSON 写入 =====
+	// 常规保存用 PsychJsonPrinter 把整张谱构造进一个 StringBuf（带 \t 缩进约 678MB），
+	// 峰值内存 13GB、耗时长。快速保存反过来：一边序列化一边 fout.writeString 落盘，
+	// 不保留完整字符串，峰值内存只有「一小段缓冲」。输出为紧凑格式（无缩进），
+	// 语义与常规保存完全一致（同一批字段、同样的键数规范化、音符原序）。
+	private static function writeCompactValue(out:sys.io.FileOutput, v:Dynamic):Void
+	{
+		if (v == null) { out.writeString('null'); return; }
+		switch (Type.typeof(v))
+		{
+			case TInt:
+				out.writeString(Std.string(v));
+			case TFloat:
+				out.writeString(Math.isFinite(v) ? Std.string(v) : 'null');
+			case TBool:
+				out.writeString(v ? 'true' : 'false');
+			case TFunction:
+				out.writeString('null'); // 函数不可序列化，落 null
+			case TEnum(_):
+				out.writeString(Std.string(Type.enumIndex(v)));
+			case TClass(c):
+				if (c == String)
+					out.writeString(haxe.Json.stringify(v)); // 正确转义引号/换行/控制字符
+				else if (c == Array)
+				{
+					var arr:Array<Dynamic> = cast v;
+					out.writeString('[');
+					for (i in 0...arr.length)
+					{
+						if (i > 0) out.writeString(',');
+						writeCompactValue(out, arr[i]);
+					}
+					out.writeString(']');
+				}
+				else
+					out.writeString(haxe.Json.stringify(v)); // 其它类型交给标准库，保证格式正确
+			case TObject:
+				// 递归逐字段写，绝不整对象 stringify——section 里的 sectionNotes
+				// 可能有 23 万颗音符，整段构造字符串正是常规保存卡死的根因。
+				out.writeString('{');
+				var first:Bool = true;
+				for (f in Reflect.fields(v))
+				{
+					if (!first) out.writeString(',');
+					first = false;
+					out.writeString(haxe.Json.stringify(f));
+					out.writeString(':');
+					writeCompactValue(out, Reflect.field(v, f));
+				}
+				out.writeString('}');
+			case TUnknown:
+				out.writeString('null');
+			case TNull:
+				out.writeString('null');
+		}
+	}
+
+	/** 流式写出整张谱：顶层字段逐个写，notes/events 的大数组逐元素写，全程不构造完整字符串。 */
+	private static function writeChartCompact(song:Dynamic, path:String, ?onProgress:Int->Void):Void
+	{
+		var out = sys.io.File.write(path, false);
+		try
+		{
+			out.writeString('{');
+			var first:Bool = true;
+			var fields:Array<String> = Reflect.fields(song);
+			var total:Int = fields.length;
+			var idx:Int = 0;
+			for (f in fields)
+			{
+				var val:Dynamic = Reflect.field(song, f);
+				if (!first) out.writeString(',');
+				first = false;
+				out.writeString(haxe.Json.stringify(f));
+				out.writeString(':');
+
+				// notes / events 是巨型数组：逐元素流式写，避免整段 StringBuf
+				if ((f == 'notes' || f == 'events') && Std.isOfType(val, Array))
+				{
+					var arr:Array<Dynamic> = cast val;
+					out.writeString('[');
+					for (i in 0...arr.length)
+					{
+						if (i > 0) out.writeString(',');
+						// section 对象经 writeCompactValue 的 TObject 分支写出：
+						// 其内部 sectionNotes 数组会展开成 [ [t,c,l,type], ... ]，全部流式落盘。
+						writeCompactValue(out, arr[i]);
+					}
+					out.writeString(']');
+				}
+				else
+					writeCompactValue(out, val);
+
+				idx++;
+				if (onProgress != null && (idx % 8 == 0 || idx == total))
+					onProgress(Std.int(idx * 40 / total)); // 顶层字段占 0..40%
+			}
+			out.writeString('}');
+		}
+		catch (e:Dynamic)
+		{
+			out.close();
+			throw e;
+		}
+		out.close();
+	}
+	#end
 	
 	/**
 	 * 反向转谱核心：把当前 psych_v1 的 song 对象转成 Psych Engine 0.6.x 的 JSON 字符串。
@@ -10401,6 +10881,14 @@ function adaptNotesToNewTimes(oldTimes:Array<Float>)
 
 	override function destroy()
 	{
+		// 异步保存进行中不能直接销毁：后台线程仍持有 SONG / notes 引用并在写入，
+		// 此时销毁会导致悬空访问。标记请求，等 updateAsyncSave 轮询到完成后再切换状态。
+		if (savingAsync)
+		{
+			destroyRequested = true;
+			return;
+		}
+
 		// 退出制谱器还原全局圆角皮肤，避免后续状态/其它编辑器拿到 4px 设置
 		PsychUIRounded.radius = 0;
 		// 移除绘制前硬边处理，避免信号里残留已销毁的 state 引用

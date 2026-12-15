@@ -346,6 +346,110 @@ class PlayState extends MusicBeatState
 	// 本帧已新建的音符精灵计数（用于 maxNotesPerFrame 每帧生成预算），每帧生成前清零
 	private var notesSpawnedThisFrame:Int = 0;
 
+	// SPAM 诊断：单帧生成量峰值 + 诊断打印节拍（每 120 帧打一次）
+	private var spamPeakSpawnPerFrame:Int = 0;
+	private var spamDiagTick:Int = 0;
+
+	// SPAM：分路径计数（诊断用）——每一颗到期音符最终走了哪条路。
+	// 建对象=有箭头；待结算=被像素带采样排除（无箭头，但到点照常计数）；
+	// 过期/限速/常驻上限=直接结算（无箭头，但计数）。
+	private var spamStatCreated:Int = 0;
+	private var spamStatPending:Int = 0;
+	private var spamStatExpired:Int = 0;
+	private var spamStatCapped:Int = 0;
+	private var spamStatLiveCap:Int = 0;
+
+	// SPAM：评级计数文本（Perfects/Sicks/Goods/Bads/Shits）原本只在真实命中
+	// （popUpScore）里刷新；被采样排除的「幽灵命中」只累加 ratingsData 的计数、
+	// 不会刷新文本 → 面板显示的命中数远小于真实值（实测差 9 倍）。
+	// 这里每帧最多补刷一次（避免重复重排 5 行文本）。
+	private var spamRatingCounterRefreshed:Bool = false;
+
+	private function spamRefreshRatingCounters():Void
+	{
+		if (spamRatingCounterRefreshed) return;
+		if (!ClientPrefs.data.ratCounter) return;
+		spamRatingCounterRefreshed = true;
+		updateRatingCounters();
+	}
+
+	/**
+	 * SPAM：幽灵命中的单次加血量，与真实命中走同一套 healthmodel 口径
+	 * （见 goodNoteHit 里的 switch）。幽灵命中总是最高桶（Perfect/Sick），
+	 * 所以只取这两档对应的加血值；kade 模型下 bad/shit 是扣血，幽灵不涉及。
+	 * 这里只给数值、不做钳制——钳制/回落统一交给 update 里的 overflow 逻辑。
+	 *
+	 * 用户要求：观感优先、不做任何速率封顶。所以加多少就是多少，
+	 * 血条自然按真实密度冲高；只有「血量溢出」设置开启时才允许超过 2，
+	 * 关闭时仍走原来的固定 0.02 + 钳死 2，不影响常规游玩。
+	 */
+	private function spamTopRatingHealthGain():Float
+	{
+		var model:String = ClientPrefs.getGameplaySetting('healthmodel', 'default');
+		if (model == 'kade') return 0.1;      // perfect | sick
+		if (model == 'leather') return 0.035; // perfect | sick
+		if (model == 'forever') return 0.035; // 固定值
+		return 0.02;                          // default: Note.hitHealth
+	}
+
+	// SPAM：像素采样（生成时前置）的状态。
+	//
+	// 采样规则改成「按时间间隔」而不是「按屏幕像素带」：
+	// 两个箭头的屏幕像素间距 = 0.45 × ΔT(时间差) × 速度 × 缩放，与当前歌曲位置无关
+	// （所有箭头同速滚动，相对间距恒定）。所以只要同一（侧, 列）里相邻两支箭头的
+	// strumTime 相差 ≥ K /(0.45×速度×缩放) 毫秒，它们就必定落在不同的像素带里。
+	// 用时间判据就没有「占用表滞后一帧」的问题——离线渲染模式下歌曲时间一跳几百毫秒，
+	// 基于上一帧屏幕位置的占用表会错位几百像素，导致箭头一簇一簇、忽密忽疏。
+	private var spamLastArrowTime:Array<Float> = [];
+
+	// SPAM：被像素带采样排除（不建对象）的音符，到点后照常记账（命中/漏击）。
+	// 不立即结算的原因：立即结算会让「分数/NPS」在密集段开头一次性暴涨，
+	// 与音乐时间轴对不上；放进队列等到自己的 strumTime 再结算，
+	// 分数、准确率、NPS 才和真实节奏一致。
+	private var spamPendingCounts:Array<PreloadedChartNote> = [];
+	// 待结算队列的队头游标：队列按时间有序（谱面已按 strumTime 重排），
+	// 每次只处理队头到点的那一段，不用每帧全量扫描。
+	private var spamPendingHead:Int = 0;
+
+	// SPAM：被排除但仍算命中的音符，按帧聚合成「时间 + 数量」。
+	// NPS 面板统计的是「最近 1 秒的命中数」，直接往 notesHitArray 里塞时间戳的话，
+	// 百万级 NPS 会把数组撑到上百万项、每帧过滤又变成新瓶颈，所以这里只存聚合值。
+	private var spamSettledHitTimes:Array<Float> = [];
+	private var spamSettledHitCounts:Array<Int> = [];
+	private var spamSettledHitFrameCount:Int = 0;
+
+	// resolveExpiredNoteData 的返回值：区分「没计入 / 记了漏击 / 记了命中」，
+	// 命中要单独计入 NPS（漏击不计入）。
+	private static inline var RESOLVE_NONE:Int = 0;
+	private static inline var RESOLVE_MISS:Int = 1;
+	private static inline var RESOLVE_HIT:Int = 2;
+
+	// SPAM：GC 预留内存（近似任务管理器里的 TASK MEM）超过该阈值时判定为「堆压力过高」，
+	// 音符生成退回限速，避免再次把 hxcpp 的堆顶爆（默认 2GiB 硬顶已被 BIG_BLOCKS 解除，
+	// 但物理内存仍然是有限资源）。
+	private static inline var SPAM_HEAP_LIMIT_BYTES:Float = 5.0 * 1024 * 1024 * 1024;
+	private static var spamHeapWarned:Bool = false;
+
+	// SPAM：常驻（存活）音符数量上限。
+	//
+	// 为什么单帧生成速率不够：maxNotesPerFrame 限制的是「每帧新建多少」，
+	// 但真正拖垮帧率的是「同时存活多少」——存活量 ≈ 生成速率 × 音符存活时长
+	// （生成前瞻 + 错过击杀窗口）。高密度段一旦把生成速率放开，常驻音符会堆到
+	// 十万量级：主循环每帧要遍历它们（位置计算 + LOD 分桶 + 判定状态），
+	// botplay 还会给到期音符逐颗跑命中事件，实测 10 万颗常驻音符直接掉到 1 FPS。
+	//
+	// 而「墙」的视觉其实只需要几千颗：像素采样后一屏最多画 ~3000 颗，
+	// 其余几十万颗对象对画面零贡献，却吃掉全部 CPU。
+	// 所以这里按常驻量兜底：超过上限的到期音符走既有结算分支（计数照旧、不建箭头）。
+	// 只在 SPAM 特调生效时启用，普通谱面常驻音符只有几十~几百颗，完全不受影响。
+	//
+	// 注意：正常情况下「像素带采样」已经把常驻量压在「带数 × 轨道数」以内
+	// （1px 采样约 8×1445=11560，8px 采样约 8×724=5800），这个上限只是关掉采样时的兜底，
+	// 数值取得比带数高，避免它抢在采样之前提前结算（那会让计数时间点提前）。
+	// ⚠ 判定用的 notes.length 必须真的是「当前存活数」——帧末 compact 之后必须同步 length，
+	//   否则它会退化成「累计创建数」，累计过阈值后上限永久生效（后期整段没有箭头）。
+	private static inline var SPAM_MAX_LIVE_NOTES:Int = 30000;
+
 	// SPAM 谱面识别结果（由 detectSpamChart 在 generateSong 里一次性计算）
 	public static var spamChartModeActive:Bool = false;
 	public static var spamChartNps:Float = 0;
@@ -3319,6 +3423,14 @@ tempScore += '${lblScore}: ${songScore}';
 		spawnedNotes = [];
 		activeSustainNotes = [];
 		notesAddedCount = 0;
+		// SPAM：清空「被采样排除、等待到点结算」的队列（换曲/重进歌时不能留着旧谱的待结算项）
+		spamPendingCounts = [];
+		spamPendingHead = 0;
+		spamLastArrowTime = [];
+		spamSettledHitTimes = [];
+		spamSettledHitCounts = [];
+		spamSettledHitFrameCount = 0;
+		spamPeakSpawnPerFrame = 0;
 		// 切歌时清空对象池：旧曲的 Note 实例帧已绑定旧皮肤，跨曲复用会导致皮肤错乱。
 		notePool.clear();
 		// 切歌时统一清空皮肤探测缓存（替代原每音符销毁时清空，避免高密度谱数十万次文件系统 stat）
@@ -3479,6 +3591,140 @@ tempScore += '${lblScore}: ${songScore}';
 	 * 自动检测：统计有效箭头总数（玩家+对手），除以歌曲秒数计算 notesPerSecond，达到 100 及以上返回 true
 	 * 如果 music.length 还没加载好，用最后一个箭头的 strumTime 作为估算时长
 	 */
+	/**
+	 * SPAM：判断 GC 堆压力是否过高。
+	 *
+	 * 不限速生成时，1.4M NPS 的爆发段一帧可能新建上万颗 Note 精灵；
+	 * 如果物理内存扛不住，hxcpp 会直接报 "Memory exhausted" 并静默退出进程
+	 * （2026-12-14 那次闪退就是这种无征兆崩溃）。这里用 GC 预留内存做兜底：
+	 * 超过阈值就退回限速生成，低于阈值再放开。
+	 */
+	private function spamHeapPressureHigh():Bool
+	{
+		#if cpp
+		try
+		{
+			var reserved:Float = cpp.vm.Gc.memInfo64(cpp.vm.Gc.MEM_INFO_RESERVED);
+			if (reserved > SPAM_HEAP_LIMIT_BYTES)
+			{
+				if (!spamHeapWarned)
+				{
+					spamHeapWarned = true;
+					trace('[SPAM] GC 预留内存 ' + Math.round(reserved / 1048576) + 'MB 超过上限，音符生成退回限速');
+				}
+				return true;
+			}
+			if (spamHeapWarned)
+			{
+				spamHeapWarned = false;
+				trace('[SPAM] GC 预留内存回落到 ' + Math.round(reserved / 1048576) + 'MB，恢复不限速生成');
+			}
+		}
+		catch (e:Dynamic) {}
+		#end
+		return false;
+	}
+
+	/**
+	 * SPAM 特调：把预加载音符按 strumTime 重排成时间顺序，返回重排数量（0 = 未重排）。
+	 *
+	 * 为什么需要：垃圾谱面（spam chart）的音符经常是乱序的——同一段里时间来回跳
+	 * （实测本谱 594 段里有 248 段段内时间非递增，密集段 233337/236544 颗是逆序的，
+	 * 最大回退 49.9ms），相邻段落的时间区间还互相重叠（74 对段落共 23.6 秒重叠）。
+	 * 而音符生成循环是「顺序前扫 + 遇到第一个还没到时间的音符就 break」：
+	 * 数组一旦乱序，后面那些「时间更早、已经到期」的音符会被前面那个「还没到期」的
+	 * 音符挡住，等它到期才被处理 → 生成滞后 → hideLateSpawnedNote 把它们隐藏
+	 * （判定保留、画面没有箭头）。重排后生成顺序 = 时间顺序，箭头才会按序逼近判定线。
+	 *
+	 * 实现：按整数毫秒做计数排序，O(n)，1049 万音符也是秒级。
+	 * previousNoteIndex / parentIndex 指向的是重排前的下标，必须同步映射，
+	 * 否则长条的父子链与前驱缩放会错位。
+	 */
+	private function sortPreloadedByTime():Int
+	{
+		var list:Array<PreloadedChartNote> = unspawnNotesPreloaded;
+		var n:Int = list.length;
+		if (n < 2) return 0;
+
+		var minMs:Int = 0x7fffffff;
+		var maxMs:Int = 0;
+		for (i in 0...n)
+		{
+			var o:PreloadedChartNote = list[i];
+			if (o == null) return 0; // 出现空项就不排，避免下标映射错位
+			var t:Int = Std.int(o.strumTime);
+			if (t < 0) t = 0;
+			if (t < minMs) minMs = t;
+			if (t > maxMs) maxMs = t;
+		}
+		var span:Int = maxMs - minMs;
+		// 桶数组按毫秒计，跨度太大会炸内存（超过约 66 分钟就不排了）。
+		if (span > 4000000)
+		{
+			trace('[SPAM] 谱面时间跨度过大(' + span + 'ms)，跳过按时间重排');
+			return 0;
+		}
+
+		var buckets:Int = span + 1;
+		var counts = new haxe.io.Int32Array(buckets);
+		for (i in 0...n)
+		{
+			var b:Int = Std.int(list[i].strumTime) - minMs;
+			if (b < 0) b = 0;
+			if (b >= buckets) b = buckets - 1;
+			counts[b]++;
+		}
+		// 前缀和：counts[b] 变成该桶的起始写入位置
+		var sum:Int = 0;
+		for (b in 0...buckets)
+		{
+			var c:Int = counts[b];
+			counts[b] = sum;
+			sum += c;
+		}
+		// 稳定排序：同一毫秒内保持原有相对顺序
+		var order = new haxe.io.Int32Array(n);
+		for (i in 0...n)
+		{
+			var b:Int = Std.int(list[i].strumTime) - minMs;
+			if (b < 0) b = 0;
+			if (b >= buckets) b = buckets - 1;
+			order[counts[b]] = i;
+			counts[b]++;
+		}
+
+		var newIndexOfOld = new haxe.io.Int32Array(n);
+		var sorted:Array<PreloadedChartNote> = new Array<PreloadedChartNote>();
+		for (k in 0...n)
+		{
+			var oldIdx:Int = order[k];
+			sorted.push(list[oldIdx]);
+			newIndexOfOld[oldIdx] = k;
+		}
+		// 修正引用：previousNoteIndex / parentIndex 存的是重排前的下标
+		for (k in 0...n)
+		{
+			var o:PreloadedChartNote = sorted[k];
+			var pv:Int = o.previousNoteIndex;
+			o.previousNoteIndex = (pv >= 0 && pv < n) ? newIndexOfOld[pv] : -1;
+			var pi:Int = o.parentIndex;
+			o.parentIndex = (pi >= 0 && pi < n) ? newIndexOfOld[pi] : -1;
+		}
+		unspawnNotesPreloaded = sorted;
+		// 自检：重排后必须单调不减，否则生成循环的「前向扫描 + 遇未到期就 break」
+		// 会被乱序音符卡住（后面已到期的音符永远轮不到生成 → 画面空、计数照走）。
+		var badOrder:Int = 0;
+		var lastT:Float = -1e30;
+		for (k in 0...n)
+		{
+			var t:Float = sorted[k].strumTime;
+			if (t < lastT) badOrder++;
+			lastT = t;
+		}
+		trace('[SPAM] 重排自检: 音符=' + n + ' 逆序数=' + badOrder);
+		return n;
+	}
+
 	// SPAM 谱面识别：只按整曲音符密度判断，不依赖具体模组。
 	// 阈值取 200 NPS，或总音符 >= 20000 且 >= 100 NPS；普通谱面不会命中。
 	private function detectSpamChart(sectionsData:Array<SwagSection>, msLen:Float):Void
@@ -4111,6 +4357,22 @@ tempScore += '${lblScore}: ${songScore}';
 		}
 		trace('[OptimizedNoteLoading] preloaded main=' + __mainCount + ' sustain=' + __susCount
 			+ ' in ' + Math.round((Sys.time() - __optT0) * 1000) + 'ms');
+
+		// SPAM 特调：把预加载数组重排成时间顺序。
+		// 垃圾谱面的音符常常乱序（段内时间来回跳、相邻段时间区间重叠），
+		// 而生成循环是「顺序前扫 + 遇第一个未到期就 break」，乱序会让已到期的音符
+		// 被后面的未到期音符挡住 → 生成滞后 → 被 hideLateSpawnedNote 隐藏成「只有判定没有箭头」。
+		// 只在 SPAM 生效时启用：普通谱面（非高密度）走原路径，行为完全不变。
+		if (effectiveSpamTuning())
+		{
+			var __sortT0:Float = Sys.time();
+			var __sortedCount:Int = sortPreloadedByTime();
+			if (__sortedCount > 0)
+			{
+				trace('[SPAM] 按时间重排预加载音符 ' + __sortedCount + ' 个，用时 '
+					+ Math.round((Sys.time() - __sortT0) * 1000) + 'ms');
+			}
+		}
 	}
 
 	public static function sortByTime(Obj1:Dynamic, Obj2:Dynamic):Int
@@ -5729,6 +5991,8 @@ tempScore += '${lblScore}: ${songScore}';
 
 		// 每帧生成预算计数清零（maxNotesPerFrame）
 		notesSpawnedThisFrame = 0;
+		// SPAM：评级计数文本每帧最多补刷一次
+		spamRatingCounterRefreshed = false;
 		// 每帧取一次（设置/识别结果不会在帧内变化）：生成限流、屏幕外裁剪、文本节流共用
 		var spamTuningFrame:Bool = effectiveSpamTuning();
 
@@ -5745,12 +6009,20 @@ tempScore += '${lblScore}: ${songScore}';
 				// 每帧取一次即可（设置/识别结果不会在帧内变化），避免在逐音符循环里重复判断
 				var spamTuning:Bool = spamTuningFrame;
 				var chartNoteOffset:Int = ClientPrefs.data.noteOffset;
-				// SPAM 特调：单帧最多创建多少个新精灵。设置为 0（默认不限）时在 SPAM 下取 1600。
-				// 若「到期就建」，1.09M NPS 的爆发段会在单帧里创建上百万个对象直接打爆堆。
-				// 前瞻自适应之后常驻量已大幅下降，1600 只用于让 90k+ NPS 的末段不丢箭头
-				// （80fps 下 92k NPS ≈ 1150 颗/帧，800 会漏掉约 30%）。
+				// SPAM：采样用的「每（侧, 列）上一支箭头的时间」表，首次使用时分配
+				if (spamTuning && spamLastArrowTime.length != totalColumns * 2)
+				{
+					spamLastArrowTime = [];
+					for (li in 0...totalColumns * 2) spamLastArrowTime.push(-1e30);
+				}
+				// 单帧最多创建多少个新精灵。0 = 不限（与设置项文案「0 = 不限」一致）。
+				// 2026-12-14 起不再在 SPAM 下自动改写成 1600：垃圾谱面的密集段
+				// 峰值可达 1.4M NPS（每帧到期 2 万多颗），1600 的硬上限会让 90% 以上的
+				// 到期音符走「不建精灵、直接结算」分支——计分照算、画面上却没有箭头。
+				// SPAM 谱面下改为按「堆压力」兜底：GC 预留内存超过阈值才退回限速，
+				// 避免再次把 hxcpp 的堆顶爆（2026-12-14 那次无征兆闪退就是撞了 2GiB 硬顶）。
 				var spawnCap:Int = ClientPrefs.data.maxNotesPerFrame;
-				if (spawnCap <= 0 && spamTuning) spawnCap = 1600;
+				if (spawnCap <= 0 && spamTuning && spamHeapPressureHigh()) spawnCap = 1600;
 				while (notesAddedCount < unspawnNotesPreloaded.length)
 				{
 					var noteData:PreloadedChartNote = unspawnNotesPreloaded[notesAddedCount];
@@ -5762,25 +6034,70 @@ tempScore += '${lblScore}: ${songScore}';
 					// 我们先假设 multSpeed 为 1！
 					if (noteData.strumTime - Conductor.songPosition >= time) break;
 
-				// SPAM 特调：不创建精灵、直接按结果结算的两种情况——
+				// SPAM 特调：不创建精灵、直接按结果结算的三种情况——
 				//   a) 已越过 noteKillOffset：本来就会在「Kill extremely late notes」判 Miss；
-				//   b) 本帧创建数已达 spawnCap：继续建会在单帧内创建上百万个对象。
-				// 两者都只记账、不建对象，让游标能跟上 1M+ NPS 的到期速度。
+				//   b) 本帧创建数已达 spawnCap：继续建会在单帧里创建上百万个对象。
+				//   c) 常驻音符已达上限：单帧速率限制不住「同时存活多少」，
+				//      帧率一掉常驻量就会堆到十万级（实测 10 万颗常驻 → 1 FPS），
+				//      这里按常驻量兜底，多余的音符同样只记账不建对象。
+				// 三者都只记账、不建对象，让游标能跟上 1M+ NPS 的到期速度。
 				// （sustain 不参与：它要维持 parent/tail 引用链，数量也极少。）
+				var liveBudget:Int = spamTuning ? SPAM_MAX_LIVE_NOTES : 0;
 				if (spamTuning && !noteData.isSustainNote
 					&& (Conductor.songPosition - (noteData.strumTime + chartNoteOffset) > noteKillOffset
-						|| (spawnCap > 0 && notesSpawnedThisFrame >= spawnCap)))
+						|| (spawnCap > 0 && notesSpawnedThisFrame >= spawnCap)
+						|| (liveBudget > 0 && notes.length >= liveBudget)))
 				{
 					if (settleBudget <= 0) break; // 预算用完：剩下的下一帧继续
 					settleBudget--;
 					settledCount++;
-					if (resolveExpiredNoteData(noteData)) settledMisses++;
+					// 诊断：区分是哪一条结算条件把它吃掉的
+					if (Conductor.songPosition - (noteData.strumTime + chartNoteOffset) > noteKillOffset)
+						spamStatExpired++;
+					else if (spawnCap > 0 && notesSpawnedThisFrame >= spawnCap)
+						spamStatCapped++;
+					else if (liveBudget > 0 && notes.length >= liveBudget)
+						spamStatLiveCap++;
+					var rCode:Int = resolveExpiredNoteData(noteData);
+					if (rCode == RESOLVE_MISS) settledMisses++;
+					else if (rCode == RESOLVE_HIT) spamSettledHitFrameCount++;
 					spawnedNotes[notesAddedCount] = null;
 					// 已消费的预加载项置空，让 GC 能随歌曲推进逐步回收这 240 万个对象，
 					// 而不是整曲常驻把 hxcpp 的 2GiB block heap 顶满。
 					unspawnNotesPreloaded[notesAddedCount] = null;
 					notesAddedCount++;
 					continue;
+				}
+
+				// SPAM 特调：像素采样前置——同一（侧, 列）里，如果这支箭头的 strumTime
+				// 离上一支已经建好的箭头太近（不足一个像素带的时间宽度），就不再建对象，
+				// 而是进待结算队列：等它到自己的 strumTime 再照常记命中/漏击。
+				// 这样分数、准确率、NPS 都和真实节奏一致，画面上由邻近的那支箭头代表。
+				// 判据用「时间」而不是「屏幕像素位置」：两支箭头的像素间距恒等于
+				// 0.45 × ΔT × 速度 × 缩放（与当前歌曲位置无关），所以按时间间隔就能
+				// 保证落在不同的像素带，且不会出现「占用表滞后一帧」的错位。
+				if (spamTuning && !noteData.isSustainNote && ClientPrefs.data.notePixelLod)
+				{
+					var lodK:Float = ClientPrefs.data.notePixelLodSpacing;
+					if (lodK < 1) lodK = 1;
+					var lodZoom:Float = (camHUD != null && camHUD.zoom > 0) ? camHUD.zoom : 1;
+					var effSpeed:Float = Math.max(0.05, songSpeed / playbackRate);
+					// 一个像素带对应的时间宽度（毫秒）
+					var minGapMs:Float = lodK / (0.45 * effSpeed * lodZoom);
+					var sideIdx:Int = (noteData.rawColumn < totalColumns) ? 0 : 1;
+					var colIdx:Int = (noteData.rawColumn % totalColumns) + sideIdx * totalColumns;
+					if (colIdx >= 0 && colIdx < spamLastArrowTime.length
+						&& noteData.strumTime - spamLastArrowTime[colIdx] < minGapMs)
+					{
+						spamStatPending++;
+						spamPendingCounts.push(noteData);
+						spawnedNotes[notesAddedCount] = null;
+						unspawnNotesPreloaded[notesAddedCount] = null;
+						notesAddedCount++;
+						continue;
+					}
+					// 通过采样 → 这支箭头确实会被建出来，记下时间供同列下一支参考
+					spamLastArrowTime[colIdx] = noteData.strumTime;
 				}
 
 				// 每帧生成预算：sustain 段落必须一次性构建完，避免预算打断同一长按、
@@ -5911,12 +6228,82 @@ tempScore += '${lblScore}: ${songScore}';
 					}
 
 					notesSpawnedThisFrame++;
+					spamStatCreated++;
 					// 已消费的预加载项置空，随歌曲推进逐步回收（见上方结算路径注释）
 					unspawnNotesPreloaded[notesAddedCount] = null;
 					notesAddedCount++;
 				}
 				// 结算集中在本帧末尾重算一次，避免每颗都 updateScore
-				if (settledCount > 0) RecalculateRating(settledMisses > 0);
+				if (settledCount > 0)
+				{
+					RecalculateRating(settledMisses > 0);
+					spamRefreshRatingCounters();
+				}
+
+				// SPAM 诊断：不限速后单帧可能创建上万颗精灵，这里每 2 秒打一次
+				// 「当前/峰值生成量 + 常驻音符数」，用来判断帧率是不是被生成量拖垮的。
+				if (spamTuningFrame)
+				{
+					if (notesSpawnedThisFrame > spamPeakSpawnPerFrame) spamPeakSpawnPerFrame = notesSpawnedThisFrame;
+					spamDiagTick++;
+					if (spamDiagTick >= 120)
+					{
+						spamDiagTick = 0;
+						trace('[SPAM] 生成/帧 当前=' + notesSpawnedThisFrame + ' 峰值=' + spamPeakSpawnPerFrame
+							+ ' 常驻音符=' + notes.length + ' 待结算=' + spamPendingCounts.length
+							+ ' 进度=' + notesAddedCount + '/' + unspawnNotesPreloaded.length
+							+ '\n     分路径累计: 建对象=' + spamStatCreated
+							+ ' 采样排除=' + spamStatPending
+							+ ' 过期结算=' + spamStatExpired
+							+ ' 限速结算=' + spamStatCapped
+							+ ' 常驻上限结算=' + spamStatLiveCap);
+					}
+				}
+			}
+
+			// SPAM：处理「被像素采样排除、等待到点结算」的音符。
+			// 这些音符没有箭头（同一像素带里由另一颗代表），但分数 / 准确率 / NPS 一律照算，
+			// 而且是在它自己的 strumTime 到达时才算，节奏与真实播放一致。
+			// 队列按 strumTime 有序（谱面已重排），所以只从队头处理到点的那一段。
+			if (spamPendingCounts.length > spamPendingHead)
+			{
+				var nowPos:Float = Conductor.songPosition;
+				var pendHits:Int = 0;
+				var pendMisses:Int = 0;
+				var head:Int = spamPendingHead;
+				while (head < spamPendingCounts.length)
+				{
+					var pd:PreloadedChartNote = spamPendingCounts[head];
+					if (pd == null) { head++; continue; }
+					if (pd.strumTime > nowPos) break; // 有序队列：后面这些还没到点
+					var pcode:Int = resolveExpiredNoteData(pd);
+					if (pcode == RESOLVE_MISS) pendMisses++;
+					else if (pcode == RESOLVE_HIT) pendHits++;
+					head++;
+				}
+				spamPendingHead = head;
+				// 队头消费完后把剩余部分挪到数组前面，避免数组无限增长
+				if (head > 0)
+				{
+					var remain:Int = spamPendingCounts.length - head;
+					if (remain == 0)
+					{
+						spamPendingCounts = [];
+						spamPendingHead = 0;
+					}
+					else if (head >= 4096)
+					{
+						for (ri in 0...remain) spamPendingCounts[ri] = spamPendingCounts[head + ri];
+						spamPendingCounts.resize(remain);
+						spamPendingHead = 0;
+					}
+				}
+				if (pendHits > 0) spamSettledHitFrameCount += pendHits;
+				if (pendHits > 0 || pendMisses > 0)
+				{
+					RecalculateRating(pendMisses > 0);
+					spamRefreshRatingCounters();
+				}
 			}
 		}
 		else
@@ -5986,7 +6373,37 @@ tempScore += '${lblScore}: ${songScore}';
 			}
 			while (notesHitArray.length > writeIdx)
 				notesHitArray.pop();
-			nps = notesHitArray.length;
+
+			// SPAM：被像素采样排除、但仍然算命中的音符，按帧聚合后并入 NPS。
+			// （不往 notesHitArray 里塞时间戳：百万级 NPS 会把数组撑到上百万项，
+			//   每帧过滤又变成新瓶颈；这里只存「时间 + 数量」的少量条目。）
+			if (spamSettledHitFrameCount > 0)
+			{
+				spamSettledHitTimes.push(now);
+				spamSettledHitCounts.push(spamSettledHitFrameCount);
+				spamSettledHitFrameCount = 0;
+			}
+			var settledNps:Int = 0;
+			var sw:Int = 0;
+			for (si in 0...spamSettledHitTimes.length)
+			{
+				if (spamSettledHitTimes[si] + 1000 >= now)
+				{
+					if (sw != si)
+					{
+						spamSettledHitTimes[sw] = spamSettledHitTimes[si];
+						spamSettledHitCounts[sw] = spamSettledHitCounts[si];
+					}
+					settledNps += spamSettledHitCounts[sw];
+					sw++;
+				}
+			}
+			while (spamSettledHitTimes.length > sw)
+			{
+				spamSettledHitTimes.pop();
+				spamSettledHitCounts.pop();
+			}
+			nps = notesHitArray.length + settledNps;
 			if (nps > maxNPS)
 				maxNPS = nps;
 			if (ClientPrefs.data.showNPS && npsCheck != nps && ClientPrefs.data.scoretxtstyle == 'Kathy' || ClientPrefs.data.scoretxtstyle == 'Kade') {
@@ -6025,9 +6442,9 @@ tempScore += '${lblScore}: ${songScore}';
 				// 特性3：长条命中期间持续加分（参考原版Funkin）
 				if(holdScoreBonus) updateHoldScore(elapsed);
 
-				if(notes.length > 0)
-				{
-					if(startedCountdown)
+			if(notes.length > 0)
+			{
+				if(startedCountdown)
 					{
 						if (SONG != null)
 						{
@@ -6049,9 +6466,9 @@ tempScore += '${lblScore}: ${songScore}';
 								var lodCols:Int = totalColumns;
 								if (playerStrums != null && playerStrums.length > lodCols) lodCols = playerStrums.length;
 								if (opponentStrums != null && opponentStrums.length > lodCols) lodCols = opponentStrums.length;
-								ensureNoteLodBuffer(lodCols, lodStride);
-								noteLodFrame++;
-							}
+ensureNoteLodBuffer(lodCols, lodStride);
+							noteLodFrame++;
+						}
 							var arrowsOn:Bool = arrowsModeActive();
 							// SPAM 特调：屏幕外裁剪。1.15 屏以外（含箭头半高余量）必定不可见，
 							// 这些音符只算位置、不跑 FlxSprite.update。
@@ -6221,6 +6638,11 @@ tempScore += '${lblScore}: ${songScore}';
 			compactNoteArray(notes.members);
 			compactNoteArray(normalNotes.members);
 			compactNoteArray(holdNotes.members);
+			// compact 是直接压缩 members 数组、不经过 FlxGroup API，必须手动同步 length，
+			// 否则 notes.length 会退化成「累计创建数」（见 syncGroupLength 的说明）。
+			syncGroupLength(notes);
+			syncGroupLength(normalNotes);
+			syncGroupLength(holdNotes);
 		}
 
 		#if debug
@@ -9424,6 +9846,28 @@ tempScore += '${lblScore}: ${songScore}';
 	}
 
 	/**
+	 * 帧末批量 compact 之后同步分组的 length。
+	 *
+	 * 背景：SPAM 快路径 fastAddNote 会写 `group.length = group.members.length`，
+	 * 但上面的 compactNoteArray 是直接就地压缩 members 数组、不经过 FlxGroup 的 API，
+	 * 于是 length 停在最后一次 add 的值上 → 只增不减，
+	 * 「length」实际变成了「累计创建过的音符数」而不是「当前存活数」。
+	 *
+	 * 这个脏值会让两处逻辑出错：
+	 *   1) 音符主循环 `while(i < notes.length)` 的遍历上界虚高 → 每帧多扫大量已死槽位；
+	 *   2) SPAM 常驻上限判定 `notes.length >= liveBudget` 会在「累计创建」超过阈值后
+	 *      永久成立 → 之后所有到期音符都被直接结算、不再创建箭头
+	 *      （表现：谱面后期完全没有箭头，但计数照常，实测 Objects 只剩几十）。
+	 * 所以这里在 compact 之后把 length 重新对齐 members.length。
+	 */
+	private inline function syncGroupLength(group:FlxTypedGroup<Note>):Void {
+		@:privateAccess
+		{
+			group.length = group.members.length;
+		}
+	}
+
+	/**
 	 * SPAM 特调：不为「生成时已过期」的音符创建精灵，直接按结果记账。
 	 *
 	 * 这些音符即使创建出来，也会在下一帧的「Kill extremely late notes」里被判 Miss，
@@ -9433,12 +9877,12 @@ tempScore += '${lblScore}: ${songScore}';
 	 * 不触发：角色动画、打击音、飞溅、弹窗、逐音符 Lua/HScript 回调、回放记录。
 	 * Botplay 记命中（默认按最高评级计入），玩家侧记 Miss；对手侧音符不计分。
 	 *
-	 * @return true = 记的是 Miss
+	 * @return RESOLVE_NONE = 未计入（对手侧），RESOLVE_MISS = 记了漏击，RESOLVE_HIT = 记了命中
 	 */
-	private function resolveExpiredNoteData(noteData:PreloadedChartNote):Bool
+	private function resolveExpiredNoteData(noteData:PreloadedChartNote):Int
 	{
 		// 非玩家操作侧（对手音符）不参与计分，直接忽略
-		if (noteData.mustPress == playOpponent) return false;
+		if (noteData.mustPress == playOpponent) return RESOLVE_NONE;
 
 		// Hurt Note 即使用 Botplay 命中也会按 Miss 结算（与 goodNoteHit 的 hitCausesMiss 分支一致）
 		if (!cpuControlled || noteData.noteType == 'Hurt Note')
@@ -9452,7 +9896,7 @@ tempScore += '${lblScore}: ${songScore}';
 			totalPlayed++;
 			health -= 0.1 * healthLoss;
 			if (health < -1) health = -1; // 百万级 miss 时不让血量掉到离谱的负数
-			return true;
+			return RESOLVE_MISS;
 		}
 
 		combo++;
@@ -9463,11 +9907,24 @@ tempScore += '${lblScore}: ${songScore}';
 		ratingsData[0].hits++;
 		totalNotesHit += 1;
 		totalPlayed++;
-		health += 0.02 * healthGain;
-		if (health > 2) health = 2;
+		// 幽灵命中加血：
+		// 「血量溢出」开启且 SPAM 特调 → 走与真实命中同一套 healthmodel 口径，
+		// 每颗按 spamTopRatingHealthGain() 全额加、不做任何速率封顶、也不在这里钳制；
+		// 血条自然按真实密度冲高，超出部分由 update 的 overflow 回落逻辑处理。
+		// 禁用溢出（或非 SPAM）→ 完全保持原行为：固定 0.02 + 钳死 2，游玩体验不变。
+		if (effectiveSpamTuning() && ClientPrefs.data.smoothHP && ClientPrefs.data.healthOverflow)
+		{
+			health += spamTopRatingHealthGain() * healthGain;
+		}
+		else
+		{
+			health += 0.02 * healthGain;
+			if (health > 2) health = 2;
+		}
 		// 注意：不往 notesHitArray 里塞时间戳。这段爆发是百万级 NPS，
 		// 塞进去会让 NPS 数组涨到上百万项、每帧过滤时反而变成新的瓶颈。
-		return false;
+		// NPS 由调用方按帧聚合后单独并入（spamSettledHitTimes / spamSettledHitCounts）。
+		return RESOLVE_HIT;
 	}
 
 	/**
