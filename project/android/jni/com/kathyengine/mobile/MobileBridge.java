@@ -201,6 +201,42 @@ public class MobileBridge {
 		});
 	}
 
+	// ------------------------------------------------------------------
+	// 前台保活服务（切后台后继续预解码）
+	// ------------------------------------------------------------------
+
+	/**
+	 * 启动前台保活服务。progressPath 是 Haxe 解码线程写入进度契约文件的绝对路径，
+	 * title 是通知标题（本地化后的文本）。
+	 */
+	public static void startPredecodeService(final String progressPath, final String title) {
+		Context c = ctx();
+		if (c == null) return;
+		try {
+			Intent i = new Intent(c, PredecodeService.class);
+			i.putExtra(PredecodeService.EXTRA_PROGRESS_PATH, progressPath);
+			i.putExtra(PredecodeService.EXTRA_TITLE, title);
+			// Android 8+ 必须用 startForegroundService，服务须在 5 秒内前台化
+			if (android.os.Build.VERSION.SDK_INT >= 26)
+				c.startForegroundService(i);
+			else
+				c.startService(i);
+		} catch (Throwable t) {
+			t.printStackTrace();
+		}
+	}
+
+	/** 停止前台保活服务（任务完成/取消时调用） */
+	public static void stopPredecodeService() {
+		Context c = ctx();
+		if (c == null) return;
+		try {
+			c.stopService(new Intent(c, PredecodeService.class));
+		} catch (Throwable t) {
+			t.printStackTrace();
+		}
+	}
+
 	/** 常亮屏幕 */
 	public static void setKeepScreenOn(final boolean on) {
 		Activity a = activity();

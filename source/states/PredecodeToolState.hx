@@ -77,11 +77,11 @@ class PredecodeToolState extends MusicBeatState
 	var startStamp:Float = 0;
 	var finishReported:Bool = false;
 
-	// 通知栏节流（仅 Android）：记录上次推送的百分比与时间
-	var lastNotifPercent:Int = -1;
-	var lastNotifStamp:Float = 0;
+	// 通知栏 / 前台服务状态（仅 Android）
+	// 进度不再由 Flixel update() 推送，而是写入契约文件，由 Java 前台服务轮询更新通知，
+	// 这样切后台（渲染循环停止）后进度照样推进。
 	var notifActive:Bool = false;
-	static inline var NOTIF_INTERVAL:Float = 0.5;
+	var progressPath:String = '';
 	#end
 
 	override function create()
@@ -259,9 +259,14 @@ class PredecodeToolState extends MusicBeatState
 		targetRoots = [];
 		for (c in listBox.childComponents.copy()) listBox.removeComponent(c);
 
-		addTarget(Language.getWithFallback('predecode_tool_base', 'Base game'), 'assets/shared/images');
+		// 关键：扫描根必须是平台正确的绝对路径。
+		// Android 上 mods 在外部存储（Paths.mods()），assets 在应用私有目录（Sys.getCwd()），
+		// 两者基准不同；用相对路径 'mods/...' 会指向 cwd 下不存在的目录，导致模组图一个都扫不到、
+		// 瞬间"完成"却不生成缓存。桌面两处都在 cwd，Paths.mods()/Sys.getCwd() 同样正确。
+		addTarget(Language.getWithFallback('predecode_tool_base', 'Base game'), Sys.getCwd() + 'assets/shared/images');
 		for (m in Mods.getModDirectories())
-			addTarget(Language.getWithFallback('predecode_tool_mod', 'Mod: {0}', [m]), 'mods/' + m + '/images');
+			addTarget(Language.getWithFallback('predecode_tool_mod', 'Mod: {0}', [m]),
+				Paths.mods(m) + '/images');
 	}
 
 	function addTarget(label:String, root:String):Void
@@ -359,18 +364,6 @@ class PredecodeToolState extends MusicBeatState
 			var ratio:Float = t > 0 ? d / t : 0;
 			bar.setProgress(ratio);
 
-			// 系统通知栏（仅 Android）：主线程节流推送，避免每帧 JNI
-			#if android
-			var percent:Int = Std.int(Math.round(ratio * 100));
-			var nowStamp:Float = haxe.Timer.stamp();
-			if (!fin && (percent != lastNotifPercent || nowStamp - lastNotifStamp >= NOTIF_INTERVAL))
-			{
-				pushProgressNotification(percent, d, t);
-				lastNotifPercent = percent;
-				lastNotifStamp = nowStamp;
-			}
-			#end
-
 			statusText.text = Language.getWithFallback('predecode_tool_progress', 'Processed {0} / {1}   (cached {2})', ['$d', '$t', '$s']);
 			if (d > 0 && !fin)
 			{
@@ -389,15 +382,8 @@ class PredecodeToolState extends MusicBeatState
 				statusText.text = Language.getWithFallback('predecode_tool_done', 'Done. Enable "Use predecoded cache" in Graphics settings.');
 				detailText.text = '';
 				showEnableButton();
-				#if android
-				// 完成态显示 100%，稍后自动收起通知
-				pushProgressNotification(100, totalCount, totalCount);
-				notifActive = true;
-				haxe.Timer.delay(function() {
-					hideProgressNotification();
-					notifActive = false;
-				}, 4000);
-				#end
+				// Android：完成标记已由解码线程写入进度文件，前台服务读到后会显示 100%
+				// 并自动收起通知、释放 WakeLock、停止服务。前台主循环无需再干预。
 			}
 			return;
 		}
@@ -407,19 +393,40 @@ class PredecodeToolState extends MusicBeatState
 
 	#if sys
 	#if android
-	/** 推送进度通知（桌面无副作用） */
-	function pushProgressNotification(percent:Int, done:Int, total:Int):Void
+	/**
+	 * 写进度契约文件（供 Java 前台服务轮询）。
+	 * 格式：done|total|percent|finished|lastKey
+	 * 由解码线程直接调用，纯文件写入、不碰 JNI，后台线程安全。
+	 */
+	function writeProgressFile(done:Int, total:Int, finished:Bool, last:String):Void
 	{
-		var title:String = Language.getWithFallback('predecode_tool_notif_title', 'Atlas predecode');
-		var content:String = Language.getWithFallback('predecode_tool_notif_progress', '{0}%  ({1}/{2})',
-			['' + percent, '' + done, '' + total]);
-		notifActive = true;
-		mobile.backend.MobileUtil.showProgressNotification(title, content, percent);
+		if (progressPath.length == 0) return;
+		try
+		{
+			var pct:Int = total > 0 ? Std.int(done * 100 / total) : 0;
+			var safeLast:String = StringTools.replace(last, '|', '_');
+			File.saveContent(progressPath, done + '|' + total + '|' + pct + '|' + (finished ? '1' : '0') + '|' + safeLast);
+		}
+		catch (e:Dynamic) {}
 	}
 
-	function hideProgressNotification():Void
+	function startForegroundService():Void
 	{
-		mobile.backend.MobileUtil.hideProgressNotification();
+		try
+		{
+			progressPath = PredecodeCache.getCacheRoot() + 'predecode_progress.txt';
+			writeProgressFile(0, 0, false, '');
+			var title:String = Language.getWithFallback('predecode_tool_notif_title', 'Atlas predecode');
+			mobile.backend.MobileUtil.startPredecodeService(progressPath, title);
+			notifActive = true;
+		}
+		catch (e:Dynamic) { trace('[PredecodeTool] startForegroundService failed: ' + e); }
+	}
+
+	function stopForegroundService():Void
+	{
+		mobile.backend.MobileUtil.stopPredecodeService();
+		notifActive = false;
 	}
 	#end
 
@@ -443,7 +450,7 @@ class PredecodeToolState extends MusicBeatState
 		detailText.text = '';
 		bar.reset();
 		#if android
-		if (notifActive) { hideProgressNotification(); notifActive = false; }
+		if (notifActive) stopForegroundService();
 		#end
 		if (enableButton != null) { Screen.instance.removeComponent(enableButton); uiComponents.remove(enableButton); enableButton.destroy(); enableButton = null; }
 	}
@@ -460,12 +467,12 @@ class PredecodeToolState extends MusicBeatState
 		started = true;
 		finishReported = false;
 		startStamp = haxe.Timer.stamp();
-		lastNotifPercent = -1;
-		lastNotifStamp = 0;
 		#if android
-		// 通知是增强功能：无权限时请求一次，但不阻塞预解码任务
+		// 通知权限：无权限时请求一次，但不阻塞预解码任务
 		if (!mobile.backend.MobileUtil.hasNotificationPermission())
 			mobile.backend.MobileUtil.requestNotificationPermission();
+		// 启动前台保活服务：切后台后由它驱动通知并保活解码线程
+		startForegroundService();
 		#end
 		statusText.text = Language.getWithFallback('predecode_tool_scanning', 'Scanning images...');
 		detailText.text = '';
@@ -483,10 +490,16 @@ class PredecodeToolState extends MusicBeatState
 			progressMutex.acquire();
 			totalCount = found.length; doneCount = 0; successCount = 0; lastJob = ''; finished = false;
 			progressMutex.release();
+			#if android
+			writeProgressFile(0, found.length, false, '');
+			#end
 
 			if (found.length == 0)
 			{
 				progressMutex.acquire(); finished = true; progressMutex.release();
+				#if android
+				writeProgressFile(0, 0, true, '');
+				#end
 				return;
 			}
 
@@ -497,10 +510,19 @@ class PredecodeToolState extends MusicBeatState
 				progressMutex.acquire();
 				doneCount++;
 				lastJob = job.key;
+				var dc = doneCount;
+				var tc = totalCount;
 				progressMutex.release();
+				#if android
+				writeProgressFile(dc, tc, false, job.key);
+				#end
 			}
 			workerRunning = false;
 			progressMutex.acquire(); finished = true; progressMutex.release();
+			#if android
+			// 完成标记：前台服务读到后显示 100% 并在 4 秒后自行收尾、停止服务
+			writeProgressFile(totalCount, totalCount, true, '');
+			#end
 		});
 	}
 
@@ -566,9 +588,8 @@ class PredecodeToolState extends MusicBeatState
 
 	function close()
 	{
-		#if android
-		if (notifActive) { mobile.backend.MobileUtil.hideProgressNotification(); notifActive = false; }
-		#end
+		// 不主动停前台服务：若任务仍在跑，让它继续在后台完成（进度文件 + 服务自管理）。
+		// 服务读到 finished 标记后会自行收起通知并 stopSelf。
 		for (c in uiComponents)
 		{
 			try Screen.instance.removeComponent(c) catch (e:Dynamic) {}
@@ -580,9 +601,7 @@ class PredecodeToolState extends MusicBeatState
 
 	override function destroy()
 	{
-		#if android
-		if (notifActive) { mobile.backend.MobileUtil.hideProgressNotification(); notifActive = false; }
-		#end
+		// 同上：界面销毁不中断后台服务；仅 UI 组件清理。
 		for (c in uiComponents)
 		{
 			try Screen.instance.removeComponent(c) catch (e:Dynamic) {}

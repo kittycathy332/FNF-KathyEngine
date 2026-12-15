@@ -43,6 +43,20 @@
 		</activity>
 
 		<!--
+			图集预解码的前台保活服务：切后台后继续解码并更新进度通知。
+			foregroundServiceType=specialUse 满足 Android 14+（API 34）的强制类型要求；
+			低版本会忽略该属性。
+		-->
+		<service
+			android:name="com.kathyengine.mobile.PredecodeService"
+			android:exported="false"
+			android:foregroundServiceType="specialUse">
+			<property
+				android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+				android:value="User-initiated offline atlas predecode; short-lived, foreground progress." />
+		</service>
+
+		<!--
 			唯一的桌面入口：图标由系统深浅色自动决定。
 			@drawable/icon_auto 在 drawable-* 里是浅色版，在 drawable-night-* 里是深色版，
 			桌面按系统 uiMode 解析，不需要应用进程参与。

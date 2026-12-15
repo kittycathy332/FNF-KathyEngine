@@ -429,4 +429,39 @@ class MobileUtil
 		}
 		#end
 	}
+
+	/**
+	 * 启动前台保活服务，使切后台后解码线程仍能继续运行。
+	 * @param progressPath 进度契约文件的绝对路径（Haxe 线程写，Java 服务轮询）
+	 * @param title        本地化后的通知标题
+	 */
+	public static function startPredecodeService(progressPath:String, title:String):Void
+	{
+		#if android
+		try
+		{
+			JNICache.createStaticMethod('com/kathyengine/mobile/MobileBridge', 'startPredecodeService',
+				'(Ljava/lang/String;Ljava/lang/String;)V')(progressPath, title);
+		}
+		catch (e:Dynamic)
+		{
+			trace('[MobileUtil] startPredecodeService failed: ' + Std.string(e));
+		}
+		#end
+	}
+
+	/** 停止前台保活服务 */
+	public static function stopPredecodeService():Void
+	{
+		#if android
+		try
+		{
+			JNICache.createStaticMethod('com/kathyengine/mobile/MobileBridge', 'stopPredecodeService', '()V')();
+		}
+		catch (e:Dynamic)
+		{
+			trace('[MobileUtil] stopPredecodeService failed: ' + Std.string(e));
+		}
+		#end
+	}
 }

@@ -255,6 +255,10 @@
 		<permission>android.permission.READ_EXTERNAL_STORAGE</permission>
 		<permission>android.permission.WRITE_EXTERNAL_STORAGE</permission>
 		<permission>android.permission.POST_NOTIFICATIONS</permission>
+		<!-- 前台保活服务：切后台后继续预解码 -->
+		<permission>android.permission.FOREGROUND_SERVICE</permission>
+		<permission>android.permission.FOREGROUND_SERVICE_SPECIAL_USE</permission>
+		<permission>android.permission.WAKE_LOCK</permission>
 	</config:android>
 
 	<!-- Android 清单模板覆盖：桌面入口改为单个 activity-alias，图标随系统深浅色自动切换 -->
