@@ -237,6 +237,92 @@ public class MobileBridge {
 		}
 	}
 
+	// ------------------------------------------------------------------
+	// Freeplay 试听媒体卡片
+	// ------------------------------------------------------------------
+
+	/** 启动媒体卡片服务：传状态文件与控制文件路径 */
+	public static void startFreeplayMediaService(String statePath, String controlPath) {
+		Context c = ctx();
+		if (c == null) return;
+		try {
+			Intent i = new Intent(c, FreeplayMediaService.class);
+			i.putExtra(FreeplayMediaService.EXTRA_STATE_PATH, statePath);
+			i.putExtra(FreeplayMediaService.EXTRA_CONTROL_PATH, controlPath);
+			if (android.os.Build.VERSION.SDK_INT >= 26)
+				c.startForegroundService(i);
+			else
+				c.startService(i);
+		} catch (Throwable t) {
+			t.printStackTrace();
+		}
+	}
+
+	/** 停止媒体卡片服务 */
+	public static void stopFreeplayMediaService() {
+		Context c = ctx();
+		if (c == null) return;
+		try {
+			c.stopService(new Intent(c, FreeplayMediaService.class));
+		} catch (Throwable t) {
+			t.printStackTrace();
+		}
+	}
+
+	// ------------------------------------------------------------------
+	// 后台伴奏播放（阶段1：切后台时 Java MediaPlayer 接管 Inst 单轨）
+	// ------------------------------------------------------------------
+
+	/** 启动后台播放：从 positionMs 起播指定音频文件，进度写入 progressPath */
+	public static void startBgAudio(String path, long positionMs, String progressPath) {
+		Context c = ctx();
+		if (c == null) return;
+		try {
+			Intent i = new Intent(c, FreeplayBgAudioService.class);
+			i.setAction(FreeplayBgAudioService.ACTION_START);
+			i.putExtra(FreeplayBgAudioService.EXTRA_PATH, path);
+			i.putExtra(FreeplayBgAudioService.EXTRA_POSITION, positionMs);
+			i.putExtra(FreeplayBgAudioService.EXTRA_PROGRESS_PATH, progressPath);
+			c.startService(i);
+		} catch (Throwable t) { t.printStackTrace(); }
+	}
+
+	/** 停止后台播放 */
+	public static void stopBgAudio() {
+		Context c = ctx();
+		if (c == null) return;
+		try {
+			Intent i = new Intent(c, FreeplayBgAudioService.class);
+			i.setAction(FreeplayBgAudioService.ACTION_STOP);
+			c.startService(i);
+		} catch (Throwable t) { t.printStackTrace(); }
+	}
+
+	// ------------------------------------------------------------------
+	// Freeplay 原生音频后端（完整版：全程 Java MediaPlayer）
+	// ------------------------------------------------------------------
+
+	/** 启动原生音频引擎，传控制/状态/切歌三个文件路径 */
+	public static void startNativeAudio(String ctrlPath, String statePath, String listPath) {
+		Context c = ctx();
+		if (c == null) return;
+		try {
+			Intent i = new Intent(c, FreeplayNativeAudioService.class);
+			i.putExtra(FreeplayNativeAudioService.EXTRA_CTRL_PATH, ctrlPath);
+			i.putExtra(FreeplayNativeAudioService.EXTRA_STATE_PATH, statePath);
+			i.putExtra(FreeplayNativeAudioService.EXTRA_LIST_PATH, listPath);
+			c.startService(i);
+		} catch (Throwable t) { t.printStackTrace(); }
+	}
+
+	/** 停止原生音频引擎 */
+	public static void stopNativeAudio() {
+		Context c = ctx();
+		if (c == null) return;
+		try { c.stopService(new Intent(c, FreeplayNativeAudioService.class)); }
+		catch (Throwable t) { t.printStackTrace(); }
+	}
+
 	/** 常亮屏幕 */
 	public static void setKeepScreenOn(final boolean on) {
 		Activity a = activity();

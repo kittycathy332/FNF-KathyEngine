@@ -1733,6 +1733,18 @@ class FreeplayState extends MusicBeatState
 
 	var instPlaying:Int = -1;
 
+	// 媒体卡片控制：命令驱动的自动试听标志（下一曲/上一曲/播放）
+	var mediaAutoPlay:Bool = false;
+	var mediaStateTick:Float = 0;
+	#if android
+	// 原生试听后端是否激活（设置开关 + 本次试听走 Java）
+	var nativePreviewActive:Bool = false;
+	// 本地插值时钟：Java 状态刷新间隔 100ms，用本地时间推进保持 BPM/进度平滑
+	var nativePosEstimate:Float = 0;
+	var nativePosStamp:Float = 0;
+	var nativePlayingEstimate:Bool = false;
+	#end
+
 	public static var vocals:FlxSound = null;
 	public static var opponentVocals:FlxSound = null;
 
@@ -1860,10 +1872,19 @@ class FreeplayState extends MusicBeatState
 		if (FlxG.sound.music.volume < 0.7)
 			FlxG.sound.music.volume += 0.5 * elapsed;
 
+		// ---- 媒体卡片：写状态 + 消费控制命令（仅 Android，其他平台控制器为空实现）----
+		updateMediaCard(elapsed);
+
 		// 更新Conductor.songPosition以触发beatHit
 		if (player.playingMusic && FlxG.sound.music != null)
 		{
+			#if android
+			// 原生后端：用插值后的 Java 进度；否则用 Haxe 音频时间
+			var posSource:Float = nativePreviewActive ? nativePosEstimate : FlxG.sound.music.time;
+			Conductor.songPosition = posSource + ClientPrefs.data.noteOffset;
+			#else
 			Conductor.songPosition = FlxG.sound.music.time + ClientPrefs.data.noteOffset;
+			#end
 
 			// 每帧轻量检测是否处于线性过渡（不复制 struct、不算 exp）。
 			// 过渡结束的 true→false 翻转必须每帧捕捉——若塞进 100ms 轮询里会卡一下才显示到位值。
@@ -2066,7 +2087,13 @@ class FreeplayState extends MusicBeatState
 			}
 			else if (player.playingMusic)
 			{
+				#if android
+				if (nativePreviewActive) stopNativePreview();
+				#end
 				FlxG.sound.music.stop();
+				// 停止媒体卡片通知
+				backend.FreeplayMediaController.stop();
+				_mediaWasPlaying = false;
 				// 停止试听时释放全部试听音频缓存，让内存回落到试听前的基线
 				clearPreviewSounds();
 				destroyFreeplayVocals();
@@ -2106,8 +2133,9 @@ class FreeplayState extends MusicBeatState
 			openSubState(new GameplayChangersSubstate());
 			removeTouchPad();
 		}
-		else if ((FlxG.keys.justPressed.SPACE || touchPad.buttonX.justPressed) && !typingSearch && songs.length > 0)
+		else if ((FlxG.keys.justPressed.SPACE || touchPad.buttonX.justPressed || mediaAutoPlay) && !typingSearch && songs.length > 0)
 		{
+			mediaAutoPlay = false; // 消费一次，避免重复触发
 			if (instPlaying != curSelected && !player.playingMusic)
 			{
 				// 切换试听新歌前，释放上一次试听累积的音频缓存，避免多首歌音频永久驻留
@@ -2232,6 +2260,15 @@ class FreeplayState extends MusicBeatState
 				audioModDir = findModWithSong(PlayState.SONG.song);
 			if (audioModDir == null) audioModDir = '';
 
+		#if android
+		// ★ 原生试听后端：全程 Java MediaPlayer，Haxe 不加载任何声音。
+		// 计算 Inst/人声路径后交给引擎，跳过下面全部 OpenAL 加载逻辑。
+		if (backend.NativePreviewController.isEnabled())
+		{
+			startNativePreview(audioModDir);
+		}
+		else
+		#end
 		if (PlayState.SONG.needsVoices)
 		{
 			// 记录玩家侧实际加载的人声，供对手侧做合并轨判重
@@ -2314,7 +2351,8 @@ class FreeplayState extends MusicBeatState
 				}
 
 				var instFileBase:String = (PlayState.SONG.specialInst != null && PlayState.SONG.specialInst.length > 0) ? 'Inst-${PlayState.SONG.specialInst}' : 'Inst';
-				trackPreviewSound(Paths.getSongAudioPath(PlayState.SONG.song, instFileBase, audioModDir));
+				var instPath:String = Paths.getSongAudioPath(PlayState.SONG.song, instFileBase, audioModDir);
+				trackPreviewSound(instPath);
 				FlxG.sound.playMusic(Paths.loadSongAudioStream(PlayState.SONG.song, instFileBase, audioModDir), 0.8);
 				FlxG.sound.music.pause();
 				instPlaying = curSelected;
@@ -2322,7 +2360,12 @@ class FreeplayState extends MusicBeatState
 			player.playingMusic = true;
 			player.curTime = 0;
 			player.switchPlayMusic();
+			#if android
+			// 原生后端：play 命令已让引擎开始播放，不能再写 resume 覆盖掉 play。
+			if (!nativePreviewActive) player.pauseOrResume(true);
+			#else
 			player.pauseOrResume(true);
+			#end
 
 			// 播放预览时不隐藏鼠标：播放器里有可点击的按钮，桌面端需要能看到光标
 			// 播放预览时一并隐藏顶部 Tab 栏 / 搜索框与模组名文本
@@ -2748,6 +2791,183 @@ class FreeplayState extends MusicBeatState
 		
 		// 更新底部回放文本（因为难度可能变化，回放的可用性也会变化）
 		updateReplayBottomText(true); // 强制更新，确保切换难度时立即刷新
+	}
+
+	#if android
+	/** 为单曲推算 Inst/人声路径（列表阶段用，特殊后缀只在当前曲已解析时可知） */
+	function nativeTrackPaths(song:String, modDir:String):{inst:String, vocal:String}
+	{
+		var instBase:String = 'Inst';
+		var vocal:String = '-';
+		// 当前选中曲已解析 SONG，可用 specialInst/Vocal；其它曲用通用路径
+		if (song == PlayState.SONG.song)
+		{
+			if (PlayState.SONG.specialInst != null && PlayState.SONG.specialInst.length > 0)
+				instBase = 'Inst-${PlayState.SONG.specialInst}';
+			if (PlayState.SONG.needsVoices)
+			{
+				var sv:String = (PlayState.SONG.specialVocal != null && PlayState.SONG.specialVocal.length > 0)
+					? PlayState.SONG.specialVocal : null;
+				function vf(postfix:String):String
+				{
+					var fb:String = 'Voices';
+					if (postfix != null && postfix.length > 0) fb += '-' + postfix;
+					if (sv != null) fb += '-' + sv;
+					return Paths.getSongAudioPath(song, fb, modDir);
+				}
+				var p1:String = getVocalFromCharacter(PlayState.SONG.player1);
+				if (p1 == null || p1.length < 1) p1 = PlayState.SONG.player1;
+				for (c in [vf(p1), vf('Player'), vf(null)])
+					if (FileSystem.exists(c)) { vocal = c; break; }
+			}
+		}
+		else
+		{
+			// 未解析曲目：按通用命名探测人声
+			for (fb in ['Voices', 'Voices-Player', 'Voices-Opponent'])
+			{
+				var c:String = Paths.getSongAudioPath(song, fb, modDir);
+				if (FileSystem.exists(c)) { vocal = c; break; }
+			}
+		}
+		return {inst: Paths.getSongAudioPath(song, instBase, modDir), vocal: vocal};
+	}
+
+	/** 原生试听后端启用时：把整个播放列表交给 Java 引擎，Haxe 不加载声音 */
+	function startNativePreview(audioModDir:String):Void
+	{
+		// 构建当前筛选列表：每首的曲名/模组/Inst路径/人声路径
+		var list:Array<{title:String, mod:String, inst:String, vocal:String}> = [];
+		for (m in songs)
+		{
+			if (m == null) continue;
+			var modDir:String = (m.folder != null && m.folder.length > 0) ? m.folder : '';
+			if (modDir.length == 0) modDir = audioModDir;
+			var paths = nativeTrackPaths(m.songName, modDir);
+			list.push({title: m.songName, mod: m.folder, inst: paths.inst, vocal: paths.vocal});
+		}
+
+		backend.NativePreviewController.start(list, curSelected);
+		// 媒体卡片通知服务也要启动（原生分支跳过了 updateMediaCard 里的原启动逻辑）
+		backend.FreeplayMediaController.start();
+		backend.NativePreviewController.playIndex(curSelected, 0, 1.0);
+		instPlaying = curSelected;
+		nativePreviewActive = true;
+	}
+	#end
+
+	/**
+	 * 媒体卡片驱动：由内置播放器状态自动启停原生媒体通知，
+	 * 并消费通知按钮的上一曲/下一曲/播放暂停命令。
+	 * 非 Android 平台控制器是空实现，无副作用。
+	 */
+	var _mediaWasPlaying:Bool = false;
+
+	function updateMediaCard(elapsed:Float):Void
+	{
+		var sessionActive:Bool = player.playingMusic;
+		#if android
+		if (nativePreviewActive)
+		{
+			updateNativePreviewCard(elapsed, sessionActive);
+			return;
+		}
+		#end
+
+		// ---- 原 Haxe 试听：媒体卡片逻辑（不变）----
+		var playing:Bool = sessionActive && FlxG.sound.music != null && FlxG.sound.music.playing;
+		if (sessionActive && !_mediaWasPlaying)
+			backend.FreeplayMediaController.start();
+		else if (!sessionActive && _mediaWasPlaying && !mediaAutoPlay)
+			backend.FreeplayMediaController.stop();
+		_mediaWasPlaying = sessionActive;
+
+		mediaStateTick += elapsed;
+		if (sessionActive && mediaStateTick >= 0.2 && FlxG.sound.music != null)
+		{
+			mediaStateTick = 0;
+			if (curSelected >= 0 && curSelected < songs.length && songs[curSelected] != null)
+			{
+				var title:String = songs[curSelected].songName;
+				var mod:String = songs[curSelected].folder;
+				backend.FreeplayMediaController.updateState(title, mod,
+					FlxG.sound.music.length, FlxG.sound.music.time, playing, curSelected, songs.length);
+			}
+		}
+
+		var cmd:String = backend.FreeplayMediaController.consumeCommand();
+		if (cmd == 'none') return;
+		if (cmd == 'toggle' || cmd == 'play' || cmd == 'pause')
+		{
+			if (player.playingMusic) player.pauseOrResume(cmd != 'pause');
+		}
+		else if ((cmd == 'next' || cmd == 'prev') && songs.length > 1)
+		{
+			stopPreviewForMediaNav();
+			changeSelection((cmd == 'next') ? 1 : -1);
+			mediaAutoPlay = true;
+		}
+	}
+
+	#if android
+	/** 原生试听后端：读 Java 进度驱动插值时钟 + 写媒体卡片 + 消费按钮命令 */
+	function updateNativePreviewCard(elapsed:Float, sessionActive:Bool):Void
+	{
+		var st = backend.NativePreviewController.readState();
+		if (st != null)
+		{
+			// 用 Java 回写的进度重置本地插值基准
+			nativePosEstimate = st.pos;
+			nativePosStamp = haxe.Timer.stamp();
+			nativePlayingEstimate = st.playing;
+		}
+
+		// 本地时间推进，保持 BPM/进度条平滑（Java 每 100ms 回写一次）
+		if (nativePlayingEstimate && st != null)
+			nativePosEstimate += elapsed * 1000 * st.rate;
+
+		// 媒体卡片按钮/进度已全部由 Java 引擎自治（卡片直接读引擎写的文件），
+		// Haxe 不再写 media_state、也不再消费按钮命令。
+
+		// 回前台同步：若 Java 引擎在后台切了歌，同步游戏内选中项
+		var newIdx:Int = backend.NativePreviewController.pollIndexChange();
+		if (newIdx >= 0 && newIdx < songs.length && newIdx != curSelected)
+		{
+			curSelected = newIdx;
+			instPlaying = curSelected;
+			updateVisibleItems();
+			Mods.currentModDirectory = songs[curSelected].folder;
+		}
+	}
+
+	/** 原生后端切歌前的清理：停 Java 引擎、不碰 Haxe 音频 */
+	function stopNativePreview():Void
+	{
+		backend.NativePreviewController.stop();
+		backend.FreeplayMediaController.stop();
+		nativePreviewActive = false;
+		instPlaying = -1;
+		player.playingMusic = false;
+		player.switchPlayMusic();
+		Conductor.songPosition = 0;
+		lastBeatHit = -1;
+		_mediaWasPlaying = false;
+	}
+	#end
+
+	/** 媒体卡片切歌前的试听清理（与 BACK 停止试听一致，但不恢复菜单音乐） */
+	function stopPreviewForMediaNav():Void
+	{
+		FlxG.sound.music.stop();
+		clearPreviewSounds();
+		destroyFreeplayVocals();
+		FlxG.sound.music.volume = 0;
+		instPlaying = -1;
+		player.playingMusic = false;
+		player.switchPlayMusic();
+		Conductor.songPosition = 0;
+		lastBeatHit = -1;
+		_mediaWasPlaying = false; // 避免下一帧误判为"试听结束"而停掉媒体服务
 	}
 
 	function changeSelection(change:Int = 0, playSound:Bool = true)
@@ -3429,6 +3649,12 @@ class FreeplayState extends MusicBeatState
 			categoryEditButton.destroy();
 			categoryEditButton = null;
 		}
+
+		// 兜底：离开界面时停掉媒体卡片/原生引擎（正常停止试听也会调，这里防止遗漏）
+		#if android
+		if (nativePreviewActive) backend.NativePreviewController.stop();
+		#end
+		backend.FreeplayMediaController.stop();
 
 		// --- 资源彻底释放 ---
 		// 1. 清除 'freeplay' tag 保护（HealthIcon 图标才能被 clearStoredMemory 回收）

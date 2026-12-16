@@ -464,4 +464,79 @@ class MobileUtil
 		}
 		#end
 	}
+
+	// ---- Freeplay 试听媒体卡片 ----
+
+	public static function startFreeplayMediaService(statePath:String, controlPath:String):Void
+	{
+		#if android
+		try
+		{
+			JNICache.createStaticMethod('com/kathyengine/mobile/MobileBridge', 'startFreeplayMediaService',
+				'(Ljava/lang/String;Ljava/lang/String;)V')(statePath, controlPath);
+		}
+		catch (e:Dynamic) { trace('[MobileUtil] startFreeplayMediaService failed: ' + Std.string(e)); }
+		#end
+	}
+
+	public static function stopFreeplayMediaService():Void
+	{
+		#if android
+		try
+		{
+			JNICache.createStaticMethod('com/kathyengine/mobile/MobileBridge', 'stopFreeplayMediaService', '()V')();
+		}
+		catch (e:Dynamic) { trace('[MobileUtil] stopFreeplayMediaService failed: ' + Std.string(e)); }
+		#end
+	}
+
+	// ---- 后台伴奏播放（切后台接管）----
+
+	public static function startBgAudio(path:String, positionMs:Float, progressPath:String):Void
+	{
+		#if android
+		try
+		{
+			JNICache.createStaticMethod('com/kathyengine/mobile/MobileBridge', 'startBgAudio',
+				'(Ljava/lang/String;JLjava/lang/String;)V')(path, Math.round(positionMs), progressPath);
+		}
+		catch (e:Dynamic) { trace('[MobileUtil] startBgAudio failed: ' + Std.string(e)); }
+		#end
+	}
+
+	public static function stopBgAudio():Void
+	{
+		#if android
+		try
+		{
+			JNICache.createStaticMethod('com/kathyengine/mobile/MobileBridge', 'stopBgAudio', '()V')();
+		}
+		catch (e:Dynamic) { trace('[MobileUtil] stopBgAudio failed: ' + Std.string(e)); }
+		#end
+	}
+
+	// ---- Freeplay 原生音频后端（完整版）----
+
+	public static function startNativeAudio(ctrlPath:String, statePath:String, navPath:String):Void
+	{
+		#if android
+		try
+		{
+			JNICache.createStaticMethod('com/kathyengine/mobile/MobileBridge', 'startNativeAudio',
+				'(Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;)V')(ctrlPath, statePath, navPath);
+		}
+		catch (e:Dynamic) { trace('[MobileUtil] startNativeAudio failed: ' + Std.string(e)); }
+		#end
+	}
+
+	public static function stopNativeAudio():Void
+	{
+		#if android
+		try
+		{
+			JNICache.createStaticMethod('com/kathyengine/mobile/MobileBridge', 'stopNativeAudio', '()V')();
+		}
+		catch (e:Dynamic) { trace('[MobileUtil] stopNativeAudio failed: ' + Std.string(e)); }
+		#end
+	}
 }

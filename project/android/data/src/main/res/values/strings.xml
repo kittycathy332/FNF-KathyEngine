@@ -9,4 +9,9 @@
 	<string name="predecode_notif_flavor_paused">Kitty nap time… tap resume (´･ω･`)</string>
 	<string name="predecode_notif_flavor_cancelled">Nyaw… quitting! Be back later (´･ω･`)</string>
 	<string name="predecode_notif_flavor_done">All done! Enable the cache meow ~(=^･ω･^=)ว</string>
+	<string name="fmedia_prev">Previous</string>
+	<string name="fmedia_next">Next</string>
+	<string name="fmedia_play">Play</string>
+	<string name="fmedia_pause">Pause</string>
+	<string name="fmedia_nowplaying">Now previewing</string>
 </resources>

@@ -381,6 +381,14 @@ class MusicPlayer extends FlxGroup
 
 	public function pauseOrResume(resume:Bool = false)
 	{
+		#if android
+		if (instance.nativePreviewActive)
+		{
+			if (resume) backend.NativePreviewController.resume();
+			else backend.NativePreviewController.pause();
+			return;
+		}
+		#end
 		if (resume)
 		{
 			if (!FlxG.sound.music.playing)
@@ -577,6 +585,16 @@ class MusicPlayer extends FlxGroup
 
 	function updateTimeTxt()
 	{
+		#if android
+		if (instance.nativePreviewActive)
+		{
+			var st = backend.NativePreviewController.readState();
+			var nPos:Float = instance.nativePosEstimate;
+			var nDur:Float = (st != null && st.dur > 0) ? st.dur : 0;
+			timeTxt.text = FlxStringUtil.formatTime(nPos / 1000, false) + ' / ' + FlxStringUtil.formatTime(nDur / 1000, false);
+			return;
+		}
+		#end
 		timeTxt.text = FlxStringUtil.formatTime(FlxG.sound.music.time / 1000, false) + ' / ' + FlxStringUtil.formatTime(FlxG.sound.music.length / 1000, false);
 	}
 
@@ -591,6 +609,20 @@ class MusicPlayer extends FlxGroup
 	/** 立即跳到目标时间（不先暂停音频），让快进/快退点击即时生效。 */
 	function seekBy(delta:Float):Void
 	{
+		#if android
+		if (instance.nativePreviewActive)
+		{
+			var nTarget:Float = FlxMath.bound(instance.nativePosEstimate + delta, 0, instance.nativePosEstimate + 600000);
+			backend.NativePreviewController.seek(nTarget);
+			instance.nativePosEstimate = nTarget;
+			curTime = nTarget;
+			instance.holdTime = 0;
+			instance.lastBeatHit = -1;
+			updateTimeTxt();
+			updateProgressBar();
+			return;
+		}
+		#end
 		var target:Float = FlxMath.bound(FlxG.sound.music.time + delta, 0, FlxG.sound.music.length);
 		FlxG.sound.music.time = target;
 		curTime = target;
@@ -646,6 +678,19 @@ class MusicPlayer extends FlxGroup
 	/** 按当前音频时间刷新填充宽度：向目标比例平滑逼近，不会有整像素/百分比分档的顿挫。 */
 	function updateProgressBar():Void
 	{
+		#if android
+		if (instance.nativePreviewActive)
+		{
+			var st = backend.NativePreviewController.readState();
+			var nLen:Float = (st != null && st.dur > 0) ? st.dur : 0;
+			barFill = (nLen > 0) ? FlxMath.bound(instance.nativePosEstimate / nLen, 0, 1) : 0;
+			var df:Float = barFill - barFillShown;
+			var hl:Float = (Math.abs(df) > 0.005) ? 0.15 : 0.05;
+			barFillShown += df * (1 - Math.pow(0.5, FlxG.elapsed / hl));
+			progressBarFill.scale.set(progressBarBG.scale.x * barFillShown, progressBarBG.scale.y);
+			return;
+		}
+		#end
 		var len:Float = FlxG.sound.music.length;
 		barFill = (len > 0) ? FlxMath.bound(FlxG.sound.music.time / len, 0, 1) : 0;
 
@@ -686,6 +731,13 @@ class MusicPlayer extends FlxGroup
 
 	function setPlaybackRate()
 	{
+		#if android
+		if (instance.nativePreviewActive)
+		{
+			backend.NativePreviewController.setRate(playbackRate);
+			return;
+		}
+		#end
 		FlxG.sound.music.pitch = playbackRate;
 		if (FreeplayState.vocals != null)
 			FreeplayState.vocals.pitch = playbackRate;
@@ -695,6 +747,9 @@ class MusicPlayer extends FlxGroup
 
 	function get_playing():Bool
 	{
+		#if android
+		if (instance.nativePreviewActive) return instance.nativePlayingEstimate;
+		#end
 		return FlxG.sound.music.playing;
 	}
 

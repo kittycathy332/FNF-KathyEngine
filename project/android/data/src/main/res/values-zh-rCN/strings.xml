@@ -9,4 +9,9 @@
 	<string name="predecode_notif_flavor_paused">猫猫歇脚中… 点继续叫醒我喵 (´･ω･`)</string>
 	<string name="predecode_notif_flavor_cancelled">喵呜… 不啃啦，下次再来 (´･ω･`)</string>
 	<string name="predecode_notif_flavor_done">啃完啦！记得开缓存喵 ~(=^･ω･^=)ว</string>
+	<string name="fmedia_prev">上一曲</string>
+	<string name="fmedia_next">下一曲</string>
+	<string name="fmedia_play">播放</string>
+	<string name="fmedia_pause">暂停</string>
+	<string name="fmedia_nowplaying">正在试听</string>
 </resources>

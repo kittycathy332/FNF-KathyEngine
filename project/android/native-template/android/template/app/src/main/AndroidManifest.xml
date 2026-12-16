@@ -56,6 +56,22 @@
 				android:value="User-initiated offline atlas predecode; short-lived, foreground progress." />
 		</service>
 
+		<!-- Freeplay 试听媒体卡片：音频仍在 Haxe 侧播放，此服务只提供原生媒体通知与控制转发 -->
+		<service
+			android:name="com.kathyengine.mobile.FreeplayMediaService"
+			android:exported="false"
+			android:foregroundServiceType="mediaPlayback" />
+
+		<!-- Freeplay 切后台时的伴奏播放（阶段1：Java MediaPlayer 单轨） -->
+		<service
+			android:name="com.kathyengine.mobile.FreeplayBgAudioService"
+			android:exported="false" />
+
+		<!-- Freeplay 原生音频后端（完整版：全程 MediaPlayer 双轨） -->
+		<service
+			android:name="com.kathyengine.mobile.FreeplayNativeAudioService"
+			android:exported="false" />
+
 		<!--
 			唯一的桌面入口：图标由系统深浅色自动决定。
 			@drawable/icon_auto 在 drawable-* 里是浅色版，在 drawable-night-* 里是深色版，

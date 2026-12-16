@@ -194,6 +194,9 @@ import haxe.io.BytesInput;
 	public var pauseMusic:String = 'Tea Time';
 	// 歌曲音频流式播放：true=边解码边播（省内存/加载快），false=整首解码进内存
 	public var streamSongAudio:Bool = true;
+	// Freeplay 试听使用 Android 原生音频后端（Java MediaPlayer）：
+	// 全程系统播放器驱动，支持后台播放/后台切歌/无切换重叠。仅 Android 有效，默认关闭。
+	public var nativePreviewAudio:Bool = false;
 	// 主菜单音乐：'Default' 使用标准 freakyMenu；其它值对应 assets/music/freakyMenu-<选项名>.<SOUND_EXT>（文件需自备）
 	public var daMenuMusic:String = 'Default';
 	// 画面每拍缩放特效（标题界面 3%，主界面 1.5%）：true=开启，false=关闭

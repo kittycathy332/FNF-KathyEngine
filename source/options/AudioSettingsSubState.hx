@@ -150,6 +150,14 @@ class AudioSettingsSubState extends BaseOptionsMenu
 			'streamSongAudio',
 			BOOL);
 		addOption(option);
+		#if android
+		// Freeplay 试听原生后端：后台可播放/切歌，避免 OpenAL 切后台被 SDL 停掉
+		option = new Option(Language.get('native_preview_audio'),
+			Language.get('native_preview_audio_desc'),
+			'nativePreviewAudio',
+			BOOL);
+		addOption(option);
+		#end
 
 		option = new Option(Language.get('pause_music'),
 			Language.get("pausemusic_desc"),
