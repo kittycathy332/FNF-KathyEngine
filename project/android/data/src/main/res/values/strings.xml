@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="predecode_notif_cancel">Cancel</string>
+	<string name="predecode_notif_pause">Pause</string>
+	<string name="predecode_notif_resume">Resume</string>
+	<string name="predecode_notif_paused">Paused at %1$d / %2$d</string>
+	<string name="predecode_notif_cancelled">Cancelled. Kept %1$d cached files.</string>
+	<string name="predecode_notif_flavor_running">Meow~ chewing hard, no slacking (๑•̀ㅂ•́)و</string>
+	<string name="predecode_notif_flavor_paused">Kitty nap time… tap resume (´･ω･`)</string>
+	<string name="predecode_notif_flavor_cancelled">Nyaw… quitting! Be back later (´･ω･`)</string>
+	<string name="predecode_notif_flavor_done">All done! Enable the cache meow ~(=^･ω･^=)ว</string>
+</resources>

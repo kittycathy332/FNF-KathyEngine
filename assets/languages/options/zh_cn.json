@@ -911,5 +911,10 @@
     "predecode_tool_base_only": "仅基础",
     "predecode_tool_none_selected": "未选择任何目标。",
     "predecode_tool_notif_title": "图集预解码",
-    "predecode_tool_notif_progress": "{0}%  ({1}/{2})"
+    "predecode_tool_notif_progress": "{0}%  ({1}/{2})",
+    "predecode_tool_cancel": "取消",
+    "predecode_tool_pause": "暂停",
+    "predecode_tool_resume": "继续",
+    "predecode_tool_paused": "已暂停于 {0} / {1}",
+    "predecode_tool_cancelled": "已取消。已保留 {0} 个缓存文件。"
 }

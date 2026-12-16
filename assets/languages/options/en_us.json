@@ -921,5 +921,10 @@
     "predecode_tool_base_only": "Base only",
     "predecode_tool_none_selected": "No targets selected.",
     "predecode_tool_notif_title": "Atlas predecode",
-    "predecode_tool_notif_progress": "{0}%  ({1}/{2})"
+    "predecode_tool_notif_progress": "{0}%  ({1}/{2})",
+    "predecode_tool_cancel": "Cancel",
+    "predecode_tool_pause": "Pause",
+    "predecode_tool_resume": "Resume",
+    "predecode_tool_paused": "Paused at {0} / {1}",
+    "predecode_tool_cancelled": "Cancelled. Kept {0} cached files."
 }

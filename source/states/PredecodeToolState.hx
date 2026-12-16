@@ -59,29 +59,36 @@ class PredecodeToolState extends MusicBeatState
 	var toggleAllButton:Button = null;
 	var backButton:Button = null;
 	var enableButton:Button = null;
+	var cancelButton:Button = null;
+	var pauseButton:Button = null;
 
 	// ---- 任务/线程 ----
-	var jobs:Array<{key:String, file:String}> = [];
-	var jobMutex:Mutex = new Mutex();
-	var workerThread:Thread = null;
-	var workerRunning:Bool = false;
+	// 这些状态必须是 static：退出界面后解码线程仍在后台跑，重新进入是新实例，
+	// 只有静态状态才能「接回」正在进行的任务并显示真实进度/控制按钮。
+	static var jobs:Array<{key:String, file:String}> = [];
+	static var jobMutex:Mutex = new Mutex();
+	static var workerThread:Thread = null;
+	static var workerRunning:Bool = false;
 
-	var progressMutex:Mutex = new Mutex();
-	var doneCount:Int = 0;
-	var totalCount:Int = 0;
-	var successCount:Int = 0;
-	var lastJob:String = '';
-	var finished:Bool = false;
+	static var progressMutex:Mutex = new Mutex();
+	static var doneCount:Int = 0;
+	static var totalCount:Int = 0;
+	static var successCount:Int = 0;
+	static var lastJob:String = '';
+	static var finished:Bool = false;
+	static var jobCancelled:Bool = false;
+	static var jobPaused:Bool = false;
 
-	var started:Bool = false;
-	var startStamp:Float = 0;
-	var finishReported:Bool = false;
+	static var started:Bool = false;
+	static var startStamp:Float = 0;
+	static var finishReported:Bool = false;
 
 	// 通知栏 / 前台服务状态（仅 Android）
 	// 进度不再由 Flixel update() 推送，而是写入契约文件，由 Java 前台服务轮询更新通知，
 	// 这样切后台（渲染循环停止）后进度照样推进。
-	var notifActive:Bool = false;
-	var progressPath:String = '';
+	static var notifActive:Bool = false;
+	static var progressPath:String = '';
+	static var controlPath:String = '';
 	#end
 
 	override function create()
@@ -131,6 +138,14 @@ class PredecodeToolState extends MusicBeatState
 		add(hintText);
 
 		buildUI(rightX, rightW);
+
+		// 接回后台任务：状态是 static，若离开界面时任务仍在跑，重新进入自动恢复显示
+		initPaths();
+		if (started && !finished)
+		{
+			showControlButtons();
+			refreshPauseLabel();
+		}
 		#else
 		var info:FlxText = new FlxText(0, 240, FlxG.width,
 			Language.getWithFallback('predecode_tool_unavailable', 'Not available on this platform (requires filesystem).'), 22);
@@ -364,8 +379,14 @@ class PredecodeToolState extends MusicBeatState
 			var ratio:Float = t > 0 ? d / t : 0;
 			bar.setProgress(ratio);
 
-			statusText.text = Language.getWithFallback('predecode_tool_progress', 'Processed {0} / {1}   (cached {2})', ['$d', '$t', '$s']);
-			if (d > 0 && !fin)
+			if (jobCancelled)
+				statusText.text = Language.getWithFallback('predecode_tool_cancelled', 'Cancelled. Kept {0} cached files.', ['$s']);
+			else if (jobPaused)
+				statusText.text = Language.getWithFallback('predecode_tool_paused', 'Paused at {0} / {1}', ['$d', '$t']);
+			else
+				statusText.text = Language.getWithFallback('predecode_tool_progress', 'Processed {0} / {1}   (cached {2})', ['$d', '$t', '$s']);
+
+			if (d > 0 && !fin && !jobPaused && !jobCancelled)
 			{
 				var elapsedSec:Float = haxe.Timer.stamp() - startStamp;
 				var remainSec:Float = (t - d) * (elapsedSec / d);
@@ -374,16 +395,24 @@ class PredecodeToolState extends MusicBeatState
 			}
 			else detailText.text = last;
 
-			if (fin && !finishReported)
+			if ((fin || jobCancelled) && !finishReported)
 			{
 				finishReported = true;
 				started = false;
-				bar.complete();
-				statusText.text = Language.getWithFallback('predecode_tool_done', 'Done. Enable "Use predecoded cache" in Graphics settings.');
-				detailText.text = '';
-				showEnableButton();
-				// Android：完成标记已由解码线程写入进度文件，前台服务读到后会显示 100%
-				// 并自动收起通知、释放 WakeLock、停止服务。前台主循环无需再干预。
+				hideControlButtons();
+				if (jobCancelled)
+				{
+					bar.reset();
+					detailText.text = '';
+				}
+				else
+				{
+					bar.complete();
+					statusText.text = Language.getWithFallback('predecode_tool_done', 'Done. Enable "Use predecoded cache" in Graphics settings.');
+					detailText.text = '';
+					showEnableButton();
+				}
+				// Android：完成/取消标记已由解码线程写入进度文件，前台服务读到后自行收尾。
 			}
 			return;
 		}
@@ -392,30 +421,68 @@ class PredecodeToolState extends MusicBeatState
 	}
 
 	#if sys
-	#if android
+	/** 初始化进度/控制契约文件路径（幂等） */
+	function initPaths():Void
+	{
+		if (progressPath.length == 0)
+		{
+			var root:String = PredecodeCache.getCacheRoot();
+			progressPath = root + 'predecode_progress.txt';
+			controlPath = root + 'predecode_control.txt';
+		}
+	}
+
 	/**
-	 * 写进度契约文件（供 Java 前台服务轮询）。
-	 * 格式：done|total|percent|finished|lastKey
+	 * 写进度契约文件（Android 由 Java 前台服务轮询；桌面仅作状态记录）。
+	 * 格式：done|total|percent|finished|status|lastKey
+	 *   status = running | paused | cancelled | done
 	 * 由解码线程直接调用，纯文件写入、不碰 JNI，后台线程安全。
 	 */
-	function writeProgressFile(done:Int, total:Int, finished:Bool, last:String):Void
+	function writeProgressFile(done:Int, total:Int, status:String, last:String):Void
 	{
 		if (progressPath.length == 0) return;
 		try
 		{
 			var pct:Int = total > 0 ? Std.int(done * 100 / total) : 0;
 			var safeLast:String = StringTools.replace(last, '|', '_');
-			File.saveContent(progressPath, done + '|' + total + '|' + pct + '|' + (finished ? '1' : '0') + '|' + safeLast);
+			var fin:Bool = (status == 'done' || status == 'cancelled');
+			File.saveContent(progressPath, done + '|' + total + '|' + pct + '|' + (fin ? '1' : '0') + '|' + status + '|' + safeLast);
 		}
 		catch (e:Dynamic) {}
 	}
 
+	/** 写控制命令（none/pause/resume/cancel）。前端按钮与通知按钮都走这里。 */
+	function writeControl(cmd:String):Void
+	{
+		if (controlPath.length == 0) return;
+		try File.saveContent(controlPath, cmd) catch (e:Dynamic) {}
+	}
+
+	/** 读取并消费一条控制命令：读完立即复位为 none，避免重复触发。 */
+	function consumeControl():String
+	{
+		var cmd:String = 'none';
+		try
+		{
+			if (FileSystem.exists(controlPath))
+			{
+				cmd = StringTools.trim(File.getContent(controlPath));
+				if (cmd != 'pause' && cmd != 'resume' && cmd != 'cancel') cmd = 'none';
+				if (cmd != 'none') File.saveContent(controlPath, 'none');
+			}
+		}
+		catch (e:Dynamic) {}
+		return cmd;
+	}
+
+	#if android
 	function startForegroundService():Void
 	{
 		try
 		{
-			progressPath = PredecodeCache.getCacheRoot() + 'predecode_progress.txt';
-			writeProgressFile(0, 0, false, '');
+			initPaths();
+			writeProgressFile(0, 0, 'running', '');
+			writeControl('none');
 			var title:String = Language.getWithFallback('predecode_tool_notif_title', 'Atlas predecode');
 			mobile.backend.MobileUtil.startPredecodeService(progressPath, title);
 			notifActive = true;
@@ -429,6 +496,82 @@ class PredecodeToolState extends MusicBeatState
 		notifActive = false;
 	}
 	#end
+
+	/** 运行中显示取消/暂停按钮（接回任务时也会调用） */
+	function showControlButtons():Void
+	{
+		initToolkit();
+		var rightX:Float = FlxG.width * 0.58;
+		var rightW:Float = FlxG.width - rightX - 40;
+		var btnW:Float = (rightW - 12) / 2;
+		// y=560：在详情文本(y=505,两行约到545)与返回按钮(y=628)之间，避免重叠。
+		// 完成时的 enableButton 也用 560，但两者互斥（完成时控制按钮已隐藏），不冲突。
+		var btnY:Float = 560;
+
+		if (cancelButton == null)
+		{
+			cancelButton = makeButton(Language.getWithFallback('predecode_tool_cancel', 'Cancel'), btnW, 40, function() requestCancel());
+			cancelButton.styleString = uiStyle() + ' background-color: #8A3A3A; color: #FFFFFF;';
+			cancelButton.x = rightX; cancelButton.y = btnY;
+			track(cancelButton);
+		}
+		if (pauseButton == null)
+		{
+			pauseButton = makeButton('', btnW, 40, function() requestTogglePause());
+			pauseButton.styleString = uiStyle() + ' background-color: #2E6E9E; color: #FFFFFF;';
+			pauseButton.x = rightX + btnW + 12; pauseButton.y = btnY;
+			track(pauseButton);
+		}
+	}
+
+	function hideControlButtons():Void
+	{
+		for (b in [cancelButton, pauseButton])
+		{
+			if (b != null)
+			{
+				try Screen.instance.removeComponent(b) catch (e:Dynamic) {}
+				uiComponents.remove(b);
+				try b.destroy() catch (e:Dynamic) {}
+			}
+		}
+		cancelButton = null;
+		pauseButton = null;
+	}
+
+	function refreshPauseLabel():Void
+	{
+		if (pauseButton != null)
+			pauseButton.text = Language.getWithFallback(
+				jobPaused ? 'predecode_tool_resume' : 'predecode_tool_pause',
+				jobPaused ? 'Resume' : 'Pause');
+	}
+
+	/** 前端取消：写控制文件 + 立即反映到静态状态 */
+	function requestCancel():Void
+	{
+		if (!started || finished) return;
+		writeControl('cancel');
+		jobCancelled = true;
+		hideControlButtons();
+	}
+
+	/** 前端暂停/继续：写控制文件 + 立即反映到静态状态 */
+	function requestTogglePause():Void
+	{
+		if (!started || finished) return;
+		if (jobPaused)
+		{
+			writeControl('resume');
+			jobPaused = false;
+		}
+		else
+		{
+			writeControl('pause');
+			jobPaused = true;
+		}
+		refreshPauseLabel();
+	}
 
 	function showEnableButton():Void
 	{
@@ -464,19 +607,34 @@ class PredecodeToolState extends MusicBeatState
 			statusText.text = Language.getWithFallback('predecode_tool_none_selected', 'No targets selected.');
 			return;
 		}
+		initPaths();
+		// 关键：所有任务状态必须在主线程「立即」重置。
+		// 之前 finished=false 放在后台线程扫描完成后才设，而扫描 4700 张图要几秒，
+		// 期间 update() 读到上一次任务残留的 finished=true，导致进度条瞬间 100%
+		// 并把 started 误置 false——重进界面就显示「选择目标后点击开始」，进度不再刷新。
+		progressMutex.acquire();
+		finished = false;
+		doneCount = 0; totalCount = 0; successCount = 0;
+		lastJob = ''; jobCancelled = false; jobPaused = false;
+		progressMutex.release();
 		started = true;
 		finishReported = false;
 		startStamp = haxe.Timer.stamp();
+		writeControl('none');
 		#if android
 		// 通知权限：无权限时请求一次，但不阻塞预解码任务
 		if (!mobile.backend.MobileUtil.hasNotificationPermission())
 			mobile.backend.MobileUtil.requestNotificationPermission();
 		// 启动前台保活服务：切后台后由它驱动通知并保活解码线程
 		startForegroundService();
+		#else
+		writeProgressFile(0, 0, 'running', '');
 		#end
 		statusText.text = Language.getWithFallback('predecode_tool_scanning', 'Scanning images...');
 		detailText.text = '';
 		bar.reset();
+		showControlButtons();
+		refreshPauseLabel();
 
 		if (enableButton != null) { Screen.instance.removeComponent(enableButton); uiComponents.remove(enableButton); enableButton.destroy(); enableButton = null; }
 
@@ -484,28 +642,58 @@ class PredecodeToolState extends MusicBeatState
 		var roots:Array<String> = [];
 		for (i in 0...checkBoxes.length) if (checkBoxes[i].selected) roots.push(targetRoots[i]);
 
+		workerRunning = true;
 		Thread.create(() -> {
 			var found = scanJobs(roots);
 			jobMutex.acquire(); jobs = found; jobMutex.release();
+			// 状态已在 startBuild 主线程重置，这里只更新扫描到的总数
 			progressMutex.acquire();
-			totalCount = found.length; doneCount = 0; successCount = 0; lastJob = ''; finished = false;
+			totalCount = found.length;
 			progressMutex.release();
-			#if android
-			writeProgressFile(0, found.length, false, '');
-			#end
+			writeProgressFile(0, found.length, 'running', '');
 
-			if (found.length == 0)
+			// 扫描阶段也可能被取消（found 很大时扫描本身有耗时）
+			if (consumeControl() == 'cancel')
 			{
+				workerRunning = false;
+				jobCancelled = true;
 				progressMutex.acquire(); finished = true; progressMutex.release();
-				#if android
-				writeProgressFile(0, 0, true, '');
-				#end
+				writeProgressFile(0, 0, 'cancelled', '');
 				return;
 			}
 
-			workerRunning = true;
+			if (found.length == 0)
+			{
+				workerRunning = false;
+				progressMutex.acquire(); finished = true; progressMutex.release();
+				writeProgressFile(0, 0, 'done', '');
+				return;
+			}
+
 			for (job in found)
 			{
+				// 每个 job 前检查控制命令：暂停则原地等待（仍响应 cancel/resume）
+				var cmd:String = consumeControl();
+				if (cmd == 'cancel')
+				{
+					jobCancelled = true;
+					break;
+				}
+				if (cmd == 'pause')
+				{
+					jobPaused = true;
+					writeProgressFile(doneCount, totalCount, 'paused', lastJob);
+					while (true)
+					{
+						Sys.sleep(0.2);
+						var c:String = consumeControl();
+						if (c == 'resume') { jobPaused = false; break; }
+						if (c == 'cancel') { jobCancelled = true; break; }
+					}
+					if (jobCancelled) break;
+					writeProgressFile(doneCount, totalCount, 'running', lastJob);
+				}
+
 				processJob(job);
 				progressMutex.acquire();
 				doneCount++;
@@ -513,16 +701,14 @@ class PredecodeToolState extends MusicBeatState
 				var dc = doneCount;
 				var tc = totalCount;
 				progressMutex.release();
-				#if android
-				writeProgressFile(dc, tc, false, job.key);
-				#end
+				writeProgressFile(dc, tc, 'running', job.key);
 			}
+
 			workerRunning = false;
 			progressMutex.acquire(); finished = true; progressMutex.release();
-			#if android
-			// 完成标记：前台服务读到后显示 100% 并在 4 秒后自行收尾、停止服务
-			writeProgressFile(totalCount, totalCount, true, '');
-			#end
+			// 取消保留已生成的缓存：写 cancelled 状态，done 用实际完成数
+			progressMutex.acquire(); var finalDone = doneCount; progressMutex.release();
+			writeProgressFile(finalDone, totalCount, jobCancelled ? 'cancelled' : 'done', '');
 		});
 	}
 

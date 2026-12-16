@@ -41,6 +41,10 @@ public class PredecodeService extends Service {
 	public static final String EXTRA_PROGRESS_PATH = "kathyengine_progress_path";
 	public static final String EXTRA_TITLE = "kathyengine_progress_title";
 
+	private static final String ACTION_CANCEL = "com.kathyengine.mobile.PREDECODE_CANCEL";
+	private static final String ACTION_PAUSE = "com.kathyengine.mobile.PREDECODE_PAUSE";
+	private static final String ACTION_RESUME = "com.kathyengine.mobile.PREDECODE_RESUME";
+
 	private static final String CHANNEL_ID = "kathyengine_progress";
 	private static final int NOTIFICATION_ID = 0x4B544845;
 	private static final long POLL_MS = 300L;
@@ -50,10 +54,13 @@ public class PredecodeService extends Service {
 	private Runnable pollTask;
 	private PowerManager.WakeLock wakeLock;
 	private String progressPath;
+	private String controlPath;
 	private String title;
 	private boolean running = false;
 	private long finishAt = -1;
 	private Bitmap largeIconCache = null;
+	private String lastStatus = "running";
+	private boolean lastPaused = false;
 
 	@Override
 	public void onCreate() {
@@ -74,8 +81,24 @@ public class PredecodeService extends Service {
 	@Override
 	public int onStartCommand(Intent intent, int flags, int startId) {
 		if (intent != null) {
-			progressPath = intent.getStringExtra(EXTRA_PROGRESS_PATH);
-			title = intent.getStringExtra(EXTRA_TITLE);
+			String p = intent.getStringExtra(EXTRA_PROGRESS_PATH);
+			if (p != null) progressPath = p;
+			String t = intent.getStringExtra(EXTRA_TITLE);
+			if (t != null && t.length() > 0) title = t;
+
+			// 通知上的取消/暂停/继续按钮：把命令写进控制文件，由 Haxe 解码线程消费
+			String action = intent.getAction();
+			if (action != null) {
+				if (ACTION_CANCEL.equals(action)) writeControl("cancel");
+				else if (ACTION_PAUSE.equals(action)) { writeControl("pause"); lastPaused = true; }
+				else if (ACTION_RESUME.equals(action)) { writeControl("resume"); lastPaused = false; }
+			}
+		}
+		// 控制文件与进度文件同目录
+		if (progressPath != null) {
+			java.io.File parent = new java.io.File(progressPath).getParentFile();
+			controlPath = (parent != null ? parent.getAbsolutePath() + java.io.File.separator : "")
+				+ "predecode_control.txt";
 		}
 		if (title == null || title.length() == 0) title = "Atlas predecode";
 		ensureChannel();
@@ -108,6 +131,10 @@ public class PredecodeService extends Service {
 		int total = parseInt(p[1]);
 		int percent = parseInt(p[2]);
 		boolean finished = "1".equals(p[3]);
+		// 新格式第 5 段是 status；旧格式（无此段）按 running 处理
+		String status = p.length >= 5 ? p[4] : "running";
+		lastStatus = status;
+		lastPaused = "paused".equals(status);
 
 		publish(percent, done, total, finished, false);
 
@@ -117,6 +144,24 @@ public class PredecodeService extends Service {
 		} else {
 			finishAt = -1;
 		}
+	}
+
+	/** 写控制命令文件（通知按钮 → Haxe 解码线程） */
+	private void writeControl(String cmd) {
+		if (controlPath == null) return;
+		try {
+			java.io.FileWriter fw = new java.io.FileWriter(controlPath, false);
+			try { fw.write(cmd); } finally { fw.close(); }
+		} catch (Throwable t) {}
+	}
+
+	/** 构造一个指向本服务 action 的 PendingIntent */
+	private android.app.PendingIntent actionIntent(String action, int reqCode) {
+		Intent i = new Intent(this, PredecodeService.class);
+		i.setAction(action);
+		int flags = android.app.PendingIntent.FLAG_UPDATE_CURRENT;
+		if (Build.VERSION.SDK_INT >= 31) flags |= android.app.PendingIntent.FLAG_IMMUTABLE;
+		return android.app.PendingIntent.getService(this, reqCode, i, flags);
 	}
 
 	private void publish(int percent, int done, int total, boolean finished, boolean initial) {
@@ -217,9 +262,14 @@ public class PredecodeService extends Service {
 		else
 			builder = new Notification.Builder(this);
 
-		String text = finished
-			? (done + "/" + total)
-			: (percent + "%  (" + done + "/" + total + ")");
+		// 文案跟随任务状态
+		boolean cancelled = "cancelled".equals(lastStatus);
+		String text;
+		if (cancelled) text = getString(com.kathyengine.data.R.string.predecode_notif_cancelled, done);
+		else if (finished) text = done + "/" + total;
+		else if (lastPaused) text = getString(com.kathyengine.data.R.string.predecode_notif_paused, done, total);
+		else text = percent + "%  (" + done + "/" + total + ")";
+
 		builder.setSmallIcon(com.kathyengine.data.R.drawable.ic_predecode)
 			.setLargeIcon(getLargeIcon())
 			.setContentTitle(title)
@@ -234,6 +284,35 @@ public class PredecodeService extends Service {
 		if (Build.VERSION.SDK_INT < 26)
 			builder.setPriority(Notification.PRIORITY_LOW);
 		if (pi != null) builder.setContentIntent(pi);
+
+		// BigTextStyle：bigText 放简短猫娘文案（不含进度数字、不含 title），
+		// 与 contentText 内容不同，展开后是「标题 / 进度 / 猫娘文案」三行，不重复。
+		try {
+			String flavor;
+			if (cancelled)
+				flavor = getString(com.kathyengine.data.R.string.predecode_notif_flavor_cancelled);
+			else if (finished)
+				flavor = getString(com.kathyengine.data.R.string.predecode_notif_flavor_done);
+			else if (lastPaused)
+				flavor = getString(com.kathyengine.data.R.string.predecode_notif_flavor_paused);
+			else
+				flavor = getString(com.kathyengine.data.R.string.predecode_notif_flavor_running);
+			builder.setStyle(new Notification.BigTextStyle().bigText(flavor));
+		} catch (Throwable ignored) {}
+
+		// 取消 / 暂停按钮：仅任务进行中显示；暂停时第二个按钮变「继续」
+		// 图标传 null：HyperOS 等 ROM 不渲染自带剪影，纯文字按钮反而正常显示。
+		if (!finished && !cancelled) {
+			Notification.Action cancelAction = new Notification.Action.Builder(null,
+				getString(com.kathyengine.data.R.string.predecode_notif_cancel),
+				actionIntent(ACTION_CANCEL, 1)).build();
+			Notification.Action pauseAction = new Notification.Action.Builder(null,
+				getString(lastPaused
+					? com.kathyengine.data.R.string.predecode_notif_resume
+					: com.kathyengine.data.R.string.predecode_notif_pause),
+				actionIntent(lastPaused ? ACTION_RESUME : ACTION_PAUSE, 2)).build();
+			builder.addAction(cancelAction).addAction(pauseAction);
+		}
 		return builder.build();
 	}
 

@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+	<string name="predecode_notif_cancel">取消</string>
+	<string name="predecode_notif_pause">暫停</string>
+	<string name="predecode_notif_resume">繼續</string>
+	<string name="predecode_notif_paused">已暫停於 %1$d / %2$d</string>
+	<string name="predecode_notif_cancelled">已取消。已保留 %1$d 個快取檔案。</string>
+	<string name="predecode_notif_flavor_running">喵~ 賣力啃圖中，絕不摸魚 (๑•̀ㅂ•́)و</string>
+	<string name="predecode_notif_flavor_paused">貓貓歇腳中… 點繼續叫醒我喵 (´･ω･`)</string>
+	<string name="predecode_notif_flavor_cancelled">喵嗚… 不啃啦，下次再來 (´･ω･`)</string>
+	<string name="predecode_notif_flavor_done">啃完啦！記得開快取喵 ~(=^･ω･^=)ว</string>
+</resources>
