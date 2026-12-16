@@ -2794,42 +2794,46 @@ class FreeplayState extends MusicBeatState
 	}
 
 	#if android
-	/** 为单曲推算 Inst/人声路径（列表阶段用，特殊后缀只在当前曲已解析时可知） */
+	/**
+	 * 为单曲推算 Inst/人声路径（列表阶段用，零磁盘 IO 避免首帧卡顿）。
+	 * 人声字段返回多个候选路径用 ';' 分隔，由 Java 端挑选实际存在的那个；
+	 * 这样 Haxe 侧不做任何 FileSystem.exists，构建整个列表只是字符串拼接。
+	 */
 	function nativeTrackPaths(song:String, modDir:String):{inst:String, vocal:String}
 	{
 		var instBase:String = 'Inst';
-		var vocal:String = '-';
-		// 当前选中曲已解析 SONG，可用 specialInst/Vocal；其它曲用通用路径
-		if (song == PlayState.SONG.song)
+		if (song == PlayState.SONG.song
+			&& PlayState.SONG.specialInst != null && PlayState.SONG.specialInst.length > 0)
+			instBase = 'Inst-${PlayState.SONG.specialInst}';
+
+		// 人声候选（按优先级），不做 exists 检查，交给 Java 挑
+		var vocalCandidates:Array<String> = [];
+		if (song == PlayState.SONG.song && !PlayState.SONG.needsVoices)
 		{
-			if (PlayState.SONG.specialInst != null && PlayState.SONG.specialInst.length > 0)
-				instBase = 'Inst-${PlayState.SONG.specialInst}';
-			if (PlayState.SONG.needsVoices)
-			{
-				var sv:String = (PlayState.SONG.specialVocal != null && PlayState.SONG.specialVocal.length > 0)
-					? PlayState.SONG.specialVocal : null;
-				function vf(postfix:String):String
-				{
-					var fb:String = 'Voices';
-					if (postfix != null && postfix.length > 0) fb += '-' + postfix;
-					if (sv != null) fb += '-' + sv;
-					return Paths.getSongAudioPath(song, fb, modDir);
-				}
-				var p1:String = getVocalFromCharacter(PlayState.SONG.player1);
-				if (p1 == null || p1.length < 1) p1 = PlayState.SONG.player1;
-				for (c in [vf(p1), vf('Player'), vf(null)])
-					if (FileSystem.exists(c)) { vocal = c; break; }
-			}
+			// 当前曲明确无人声
 		}
 		else
 		{
-			// 未解析曲目：按通用命名探测人声
-			for (fb in ['Voices', 'Voices-Player', 'Voices-Opponent'])
+			var sv:String = '';
+			if (song == PlayState.SONG.song && PlayState.SONG.specialVocal != null
+				&& PlayState.SONG.specialVocal.length > 0)
+				sv = '-' + PlayState.SONG.specialVocal;
+			var p1:String = '';
+			if (song == PlayState.SONG.song)
 			{
-				var c:String = Paths.getSongAudioPath(song, fb, modDir);
-				if (FileSystem.exists(c)) { vocal = c; break; }
+				p1 = getVocalFromCharacter(PlayState.SONG.player1);
+				if (p1 == null || p1.length < 1) p1 = PlayState.SONG.player1;
+			}
+			var postfixes:Array<String> = (p1.length > 0) ? [p1, 'Player', ''] : ['Voices-Player', 'Voices-Opponent', ''];
+			for (pf in postfixes)
+			{
+				var fb:String = 'Voices';
+				if (pf.length > 0) fb += '-' + pf;
+				fb += sv;
+				vocalCandidates.push(Paths.getSongAudioPath(song, fb, modDir));
 			}
 		}
+		var vocal:String = vocalCandidates.length > 0 ? vocalCandidates.join(';') : '-';
 		return {inst: Paths.getSongAudioPath(song, instBase, modDir), vocal: vocal};
 	}
 

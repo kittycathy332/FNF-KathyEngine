@@ -39,6 +39,8 @@ public class FreeplayNativeAudioService extends Service {
 	public static final String ACTION_PREV = "com.kathyengine.mobile.NA_PREV";
 	public static final String ACTION_PAUSE = "com.kathyengine.mobile.NA_PAUSE";
 	public static final String ACTION_RESUME = "com.kathyengine.mobile.NA_RESUME";
+	public static final String ACTION_SEEK = "com.kathyengine.mobile.NA_SEEK";
+	public static final String EXTRA_SEEK_POS = "kathyengine_na_seek_pos";
 
 	private static final long TICK_MS = 100L;
 
@@ -87,6 +89,10 @@ public class FreeplayNativeAudioService extends Service {
 			else if (ACTION_PREV.equals(action)) skip(-1);
 			else if (ACTION_PAUSE.equals(action)) pause();
 			else if (ACTION_RESUME.equals(action)) resume();
+			else if (ACTION_SEEK.equals(action)) {
+				long pos = intent.getLongExtra(EXTRA_SEEK_POS, 0);
+				seekAll(pos);
+			}
 		}
 		loadPlaylist();
 		if (tickTask == null) {
@@ -154,12 +160,13 @@ public class FreeplayNativeAudioService extends Service {
 			inst.setAudioStreamType(AudioManager.STREAM_MUSIC);
 			inst.setDataSource(t.inst);
 			setRate(inst, rate);
-			final boolean hasVocal = t.vocal != null && !"-".equals(t.vocal)
-				&& new File(t.vocal).exists();
+			// 人声字段可能是多个候选路径用 ';' 分隔（Haxe 侧零磁盘 IO），挑第一个存在的
+			String vocalPath = pickVocal(t.vocal);
+			final boolean hasVocal = vocalPath != null;
 			if (hasVocal) {
 				vocal = new MediaPlayer();
 				vocal.setAudioStreamType(AudioManager.STREAM_MUSIC);
-				vocal.setDataSource(t.vocal);
+				vocal.setDataSource(vocalPath);
 				setRate(vocal, rate);
 			}
 			// 每轨 prepare 完立即 seek 到同一绝对位置并 start，不互相等待
@@ -190,6 +197,16 @@ public class FreeplayNativeAudioService extends Service {
 			return true;
 		}
 	};
+
+	/** 从 ';' 分隔的人声候选路径中挑第一个实际存在的；'-' 或都不存在返回 null */
+	private static String pickVocal(String field) {
+		if (field == null || field.length() == 0 || "-".equals(field)) return null;
+		String[] cands = field.split(";");
+		for (String c : cands) {
+			if (c != null && c.length() > 0 && new File(c).exists()) return c;
+		}
+		return null;
+	}
 
 	private void skip(int delta) {
 		if (playlist.isEmpty()) return;

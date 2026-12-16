@@ -134,6 +134,11 @@ public class FreeplayMediaService extends Service {
 					if (isNativeActive()) forwardToNative(FreeplayNativeAudioService.ACTION_PREV);
 					else writeControl("prev");
 				}
+				@Override public void onSeekTo(long pos) {
+					// 通知栏/耳机/车机的拖动进度请求
+					if (isNativeActive()) forwardSeekToNative(pos);
+					else writeControl("seek|" + pos);
+				}
 				@Override public void onStop() { stopSelfSafely(); }
 			});
 			mediaSession.setFlags(MediaSession.FLAG_HANDLES_MEDIA_BUTTONS
@@ -193,9 +198,11 @@ public class FreeplayMediaService extends Service {
 
 			int state = curPlaying ? PlaybackState.STATE_PLAYING : PlaybackState.STATE_PAUSED;
 			long actions = PlaybackState.ACTION_PLAY | PlaybackState.ACTION_PAUSE
-				| PlaybackState.ACTION_SKIP_TO_NEXT | PlaybackState.ACTION_SKIP_TO_PREVIOUS;
+				| PlaybackState.ACTION_PLAY_PAUSE
+				| PlaybackState.ACTION_SKIP_TO_NEXT | PlaybackState.ACTION_SKIP_TO_PREVIOUS
+				| PlaybackState.ACTION_SEEK_TO;
 			PlaybackState.Builder ps = new PlaybackState.Builder()
-				.setState(state, curPosition, 1.0f)
+				.setState(state, curPosition, 1.0f, android.os.SystemClock.elapsedRealtime())
 				.setActions(actions);
 			mediaSession.setPlaybackState(ps.build());
 		} catch (Throwable t) {}
@@ -251,7 +258,7 @@ public class FreeplayMediaService extends Service {
 			b.setStyle(style);
 		} catch (Throwable ignored) {}
 
-		b.setSmallIcon(com.kathyengine.data.R.drawable.ic_predecode)
+		b.setSmallIcon(com.kathyengine.data.R.drawable.ic_media_play)
 			.setContentTitle(curTitle.length() > 0 ? curTitle
 				: getString(com.kathyengine.data.R.string.fmedia_nowplaying))
 			.setContentText(sub)
@@ -303,6 +310,16 @@ public class FreeplayMediaService extends Service {
 		try {
 			Intent i = new Intent(this, FreeplayNativeAudioService.class);
 			i.setAction(action);
+			startService(i);
+		} catch (Throwable t) {}
+	}
+
+	/** 把 seek 请求转发给原生引擎 */
+	private void forwardSeekToNative(long posMs) {
+		try {
+			Intent i = new Intent(this, FreeplayNativeAudioService.class);
+			i.setAction(FreeplayNativeAudioService.ACTION_SEEK);
+			i.putExtra(FreeplayNativeAudioService.EXTRA_SEEK_POS, posMs);
 			startService(i);
 		} catch (Throwable t) {}
 	}
