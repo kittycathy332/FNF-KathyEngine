@@ -589,9 +589,18 @@ class MusicPlayer extends FlxGroup
 		if (instance.nativePreviewActive)
 		{
 			var st = backend.NativePreviewController.readState();
+			// 首次混音需几秒：给出明确提示，避免看起来像卡死
+			if (st != null && st.err == 'mixing')
+			{
+				timeTxt.text = 'MIXING...';
+				return;
+			}
 			var nPos:Float = instance.nativePosEstimate;
 			var nDur:Float = (st != null && st.dur > 0) ? st.dur : 0;
-			timeTxt.text = FlxStringUtil.formatTime(nPos / 1000, false) + ' / ' + FlxStringUtil.formatTime(nDur / 1000, false);
+			// 流式阶段时长未知：显示已播时间 + 占位，避免 0:00 误导
+			timeTxt.text = (nDur > 0)
+				? FlxStringUtil.formatTime(nPos / 1000, false) + ' / ' + FlxStringUtil.formatTime(nDur / 1000, false)
+				: FlxStringUtil.formatTime(nPos / 1000, false) + ' / --:--';
 			return;
 		}
 		#end
