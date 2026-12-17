@@ -651,4 +651,45 @@ class MobileUtil
 		catch (e:Dynamic) {}
 		#end
 	}
+
+	/** 播放模式：0单曲循环 1列表循环 2顺序播放 */
+	public static function pushFreeplayPlayMode(mode:Int):Void
+	{
+		#if android
+		try
+		{
+			JNICache.createStaticMethod('com/kathyengine/mobile/MobileBridge', 'pushFreeplayPlayMode', '(I)V')(mode);
+		}
+		catch (e:Dynamic) {}
+		#end
+	}
+
+	public static function getFreeplayPlayMode():Int
+	{
+		#if android
+		try { return JNICache.createStaticMethod('com/kathyengine/mobile/MobileBridge', 'getFreeplayPlayMode', '()I')(); }
+		catch (e:Dynamic) { return 1; }
+		#else
+		return 1;
+		#end
+	}
+
+	/** X 关闭请求：独立标志位，两条试听路径通用 */
+	public static function isFreeplayStopRequested():Bool
+	{
+		#if android
+		try { return JNICache.createStaticMethod('com/kathyengine/mobile/MobileBridge', 'isFreeplayStopRequested', '()Z')(); }
+		catch (e:Dynamic) { return false; }
+		#else
+		return false;
+		#end
+	}
+
+	public static function clearFreeplayStopRequest():Void
+	{
+		#if android
+		try { JNICache.createStaticMethod('com/kathyengine/mobile/MobileBridge', 'clearFreeplayStopRequest', '()V')(); }
+		catch (e:Dynamic) {}
+		#end
+	}
 }

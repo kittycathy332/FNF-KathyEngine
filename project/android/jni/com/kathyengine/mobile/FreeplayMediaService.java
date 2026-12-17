@@ -31,6 +31,7 @@ public class FreeplayMediaService extends Service {
 	private static final String ACTION_NEXT = "com.kathyengine.mobile.FMEDIA_NEXT";
 	private static final String ACTION_PREV = "com.kathyengine.mobile.FMEDIA_PREV";
 	private static final String ACTION_STOP = "com.kathyengine.mobile.FMEDIA_STOP";
+	private static final String ACTION_MODE = "com.kathyengine.mobile.FMEDIA_MODE";
 
 	private static final String CHANNEL_ID = "kathyengine_freeplay_media";
 	private static final int NOTIFICATION_ID = 0x4B544D45; // "KTME"
@@ -67,7 +68,12 @@ public class FreeplayMediaService extends Service {
 		if (intent != null) {
 			String action = intent.getAction();
 			if (action != null) {
-				if (FreeplayBridge.isNativeActive()) {
+				// 模式切换与后端无关，统一处理：循环 单曲→列表→顺序
+				if (ACTION_MODE.equals(action)) {
+					FreeplayBridge.cyclePlayMode();
+					publish(false); // 立即刷新通知上的模式文字
+				}
+				else if (FreeplayBridge.isNativeActive()) {
 					if (ACTION_TOGGLE.equals(action)) forwardToNative(FreeplayNativeAudioService.ACTION_TOGGLE);
 					else if (ACTION_NEXT.equals(action)) forwardToNative(FreeplayNativeAudioService.ACTION_NEXT);
 					else if (ACTION_PREV.equals(action)) forwardToNative(FreeplayNativeAudioService.ACTION_PREV);
@@ -120,8 +126,30 @@ public class FreeplayMediaService extends Service {
 					if (FreeplayBridge.isNativeActive()) forwardSeekToNative(pos);
 					else FreeplayBridge.postMediaCommand("seek|" + pos);
 				}
-				@Override public void onStop() { stopSelfSafely(); }
-			});
+			@Override public void onStop() { stopSelfSafely(); }
+			@Override public void onCustomAction(String action, android.os.Bundle extras) {
+				// ROM 媒体卡片（如 ColorOS/RealmeUI）可能读取 MediaSession 的 custom actions
+				// 来渲染控制按钮；这里复用与通知按钮完全一致的语义。
+				if ("mode".equals(action)) {
+					FreeplayBridge.cyclePlayMode();
+					// 立即刷新 MediaSession 的 custom action 图标（模式不同图标不同），
+					// 否则要等下一个 300ms tick，用户点了看不出变化。
+					updateMediaSession();
+					publish(false);
+				} else if ("close".equals(action)) {
+					stopSelfSafely();
+				} else if ("next".equals(action)) {
+					if (FreeplayBridge.isNativeActive()) forwardToNative(FreeplayNativeAudioService.ACTION_NEXT);
+					else FreeplayBridge.postMediaCommand("next");
+				} else if ("prev".equals(action)) {
+					if (FreeplayBridge.isNativeActive()) forwardToNative(FreeplayNativeAudioService.ACTION_PREV);
+					else FreeplayBridge.postMediaCommand("prev");
+				} else if ("toggle".equals(action)) {
+					if (FreeplayBridge.isNativeActive()) forwardToNative(FreeplayNativeAudioService.ACTION_TOGGLE);
+					else FreeplayBridge.postMediaCommand("toggle");
+				}
+			}
+		});
 			mediaSession.setFlags(MediaSession.FLAG_HANDLES_MEDIA_BUTTONS
 				| MediaSession.FLAG_HANDLES_TRANSPORT_CONTROLS);
 			mediaSession.setActive(true);
@@ -164,6 +192,27 @@ public class FreeplayMediaService extends Service {
 			PlaybackState.Builder ps = new PlaybackState.Builder()
 				.setState(state, curPosition, 1.0f, android.os.SystemClock.elapsedRealtime())
 				.setActions(actions);
+			// 只注册标准 actions 位掩码【没有】的两个自定义操作：模式 / 关闭。
+			// prev/play/next 已由上面的 setActions(位掩码) 提供，若这里再注册一遍，
+			// 部分 ROM（如 ColorOS）会把位掩码按钮 + custom 按钮叠加渲染 → prev/play 重复。
+			// 三种模式用三张不同图标，切换后图标本身变化，一眼能看出生效。
+			// label 用当前模式文字：部分 ROM 会把它显示/读屏出来，帮助识别用途。
+			int modeLabel, modeIcon;
+			switch (FreeplayBridge.getPlayMode()) {
+				case FreeplayBridge.MODE_SINGLE:
+					modeLabel = com.kathyengine.data.R.string.fmedia_mode_single;
+					modeIcon = com.kathyengine.data.R.drawable.ic_mode_single; break;
+				case FreeplayBridge.MODE_SEQUENCE:
+					modeLabel = com.kathyengine.data.R.string.fmedia_mode_sequence;
+					modeIcon = com.kathyengine.data.R.drawable.ic_mode_sequence; break;
+				default:
+					modeLabel = com.kathyengine.data.R.string.fmedia_mode_loop;
+					modeIcon = com.kathyengine.data.R.drawable.ic_mode_loop; break;
+			}
+			ps.addCustomAction(new PlaybackState.CustomAction.Builder("mode", getString(modeLabel),
+				modeIcon).build());
+			ps.addCustomAction(new PlaybackState.CustomAction.Builder("close", "close",
+				android.R.drawable.ic_menu_close_clear_cancel).build());
 			mediaSession.setPlaybackState(ps.build());
 		} catch (Throwable t) {}
 	}
@@ -250,6 +299,18 @@ public class FreeplayMediaService extends Service {
 				: com.kathyengine.data.R.string.fmedia_play), actionIntent(ACTION_TOGGLE, 2)).build())
 		 .addAction(new Notification.Action.Builder(null,
 			getString(com.kathyengine.data.R.string.fmedia_next), actionIntent(ACTION_NEXT, 3)).build());
+
+		// 展开态额外按钮：模式切换 + X 关闭（compact 视图仍只显示前 3 个播放控制）
+		int modeLabel;
+		switch (FreeplayBridge.getPlayMode()) {
+			case FreeplayBridge.MODE_SINGLE: modeLabel = com.kathyengine.data.R.string.fmedia_mode_single; break;
+			case FreeplayBridge.MODE_SEQUENCE: modeLabel = com.kathyengine.data.R.string.fmedia_mode_sequence; break;
+			default: modeLabel = com.kathyengine.data.R.string.fmedia_mode_loop; break;
+		}
+		b.addAction(new Notification.Action.Builder(null,
+			getString(modeLabel), actionIntent(ACTION_MODE, 4)).build())
+		 .addAction(new Notification.Action.Builder(null,
+			getString(com.kathyengine.data.R.string.fmedia_close), actionIntent(ACTION_STOP, 5)).build());
 
 		return b.build();
 	}
@@ -387,7 +448,13 @@ public class FreeplayMediaService extends Service {
 	}
 
 	private void stopSelfSafely() {
-		if (FreeplayBridge.isNativeActive()) forwardToNative(FreeplayNativeAudioService.ACTION_STOP);
+		// 两种模式都要置 stop 标志，让游戏内同步退出试听态（否则卡在暂停、需手动按 B）。
+		// 用独立标志位而非命令队列：原生模式下 updateMediaCard 会提前 return，消费不到普通命令。
+		FreeplayBridge.requestStop();
+		if (FreeplayBridge.isNativeActive())
+			forwardToNative(FreeplayNativeAudioService.ACTION_STOP);
+		else
+			FreeplayBridge.postMediaCommand("stop"); // 普通 Haxe 试听：兼容既有命令消费路径
 		running = false;
 		recycleIconCache();
 		if (handler != null && pollTask != null) handler.removeCallbacks(pollTask);

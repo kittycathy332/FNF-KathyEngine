@@ -2087,37 +2087,7 @@ class FreeplayState extends MusicBeatState
 			}
 			else if (player.playingMusic)
 			{
-				#if android
-				if (nativePreviewActive) stopNativePreview();
-				#end
-				FlxG.sound.music.stop();
-				// 停止媒体卡片通知
-				backend.FreeplayMediaController.stop();
-				_mediaWasPlaying = false;
-				// 停止试听时释放全部试听音频缓存，让内存回落到试听前的基线
-				clearPreviewSounds();
-				destroyFreeplayVocals();
-				FlxG.sound.music.volume = 0;
-				instPlaying = -1;
-
-				player.playingMusic = false;
-				player.switchPlayMusic();
-
-				// 重置Conductor状态
-				Conductor.songPosition = 0;
-				lastBeatHit = -1;
-
-				// 隐藏BPM提示
-				bpmText.alpha = 0;
-				bpmTextBG.alpha = 0;
-				bpmDisplayTime = -1;
-				lastBPM = -1;
-				lastBpmRampEnd = null;
-				lastInRamp = false;
-				bpmRampFlashTime = -1;
-
-				FlxG.sound.playMusic(Paths.menuMusicAudio(), 0);
-				FlxTween.tween(FlxG.sound.music, {volume: 1}, 1);
+				stopPreviewFully();
 			}
 			else
 			{
@@ -2354,6 +2324,10 @@ class FreeplayState extends MusicBeatState
 				var instPath:String = Paths.getSongAudioPath(PlayState.SONG.song, instFileBase, audioModDir);
 				trackPreviewSound(instPath);
 				FlxG.sound.playMusic(Paths.loadSongAudioStream(PlayState.SONG.song, instFileBase, audioModDir), 0.8);
+				// 仅单曲循环模式让音乐自身 loop；列表/顺序模式靠 onComplete 切歌
+				#if android
+				FlxG.sound.music.looped = (mobile.backend.MobileUtil.getFreeplayPlayMode() == 0);
+				#end
 				FlxG.sound.music.pause();
 				instPlaying = curSelected;
 
@@ -2379,10 +2353,28 @@ class FreeplayState extends MusicBeatState
 				bpmRampFlashTime = -1;
 				bpmDisplayTime = -1;
 
-				// 设置音乐循环回调，循环时重置beat检测
+				// 播完回调：按播放模式决定单曲重播 / 下一首 / 顺序停止
 				FlxG.sound.music.onComplete = function()
 				{
 					lastBeatHit = -1;
+					#if android
+					var mode:Int = mobile.backend.MobileUtil.getFreeplayPlayMode();
+					if (mode == 0)
+					{
+						// 单曲循环：音乐自身 loop 已处理，这里只重置
+						return;
+					}
+					if (mode == 2 && curSelected >= songs.length - 1)
+					{
+						// 顺序播放且最后一首：彻底停止
+						stopPreviewFully();
+						return;
+					}
+					// 列表循环 / 顺序未到末尾：停当前、切下一首、下一帧续播
+					stopPreviewForMediaNav();
+					changeSelection(1);
+					mediaAutoPlay = true;
+					#end
 				};
 			}
 			else if (instPlaying == curSelected && player.playingMusic)
@@ -2871,6 +2863,7 @@ class FreeplayState extends MusicBeatState
 	var _mediaWasPlaying:Bool = false;
 	#if android
 	static var _iconForIndex:Int = -1;
+	static var _lastPlayMode:Int = -1;
 	#end
 
 	function updateMediaCard(elapsed:Float):Void
@@ -2881,6 +2874,14 @@ class FreeplayState extends MusicBeatState
 		// Haxe 不能再碰（后台 curSelected 是旧的，会覆盖成错误封面）。
 		if (nativePreviewActive)
 		{
+			// X 关闭通知：原生分支提前 return 前必须先处理 stop 请求，
+			// 否则游戏内卡在试听暂停态、只能手动按 B 退出。
+			if (mobile.backend.MobileUtil.isFreeplayStopRequested())
+			{
+				mobile.backend.MobileUtil.clearFreeplayStopRequest();
+				if (player.playingMusic) stopPreviewFully();
+				return;
+			}
 			updateNativePreviewCard(elapsed, sessionActive);
 			return;
 		}
@@ -2898,7 +2899,17 @@ class FreeplayState extends MusicBeatState
 		}
 		#end
 
-		// ---- 原 Haxe 试听：媒体卡片逻辑（不变）----
+		// ---- 原 Haxe 试听：媒体卡片逻辑 ----
+		#if android
+		// 通知里切换播放模式后，同步当前音乐的 loop（单曲=loop，其余=播完切歌）
+		var curMode:Int = mobile.backend.MobileUtil.getFreeplayPlayMode();
+		if (curMode != _lastPlayMode)
+		{
+			_lastPlayMode = curMode;
+			if (sessionActive && FlxG.sound.music != null)
+				FlxG.sound.music.looped = (curMode == 0);
+		}
+		#end
 		var playing:Bool = sessionActive && FlxG.sound.music != null && FlxG.sound.music.playing;
 		if (sessionActive && !_mediaWasPlaying)
 			backend.FreeplayMediaController.start();
@@ -2921,7 +2932,12 @@ class FreeplayState extends MusicBeatState
 
 		var cmd:String = backend.FreeplayMediaController.consumeCommand();
 		if (cmd == 'none') return;
-		if (cmd == 'toggle' || cmd == 'play' || cmd == 'pause')
+		if (cmd == 'stop')
+		{
+			// 通知 X 关闭：彻底停止试听（声音+通知+恢复菜单音乐）
+			if (player.playingMusic) stopPreviewFully();
+		}
+		else if (cmd == 'toggle' || cmd == 'play' || cmd == 'pause')
 		{
 			if (player.playingMusic) player.pauseOrResume(cmd != 'pause');
 		}
@@ -3008,6 +3024,37 @@ class FreeplayState extends MusicBeatState
 		Conductor.songPosition = 0;
 		lastBeatHit = -1;
 		_mediaWasPlaying = false; // 避免下一帧误判为"试听结束"而停掉媒体服务
+	}
+
+	/** 彻底停止试听（ESC / 通知 X 关闭共用）：停音频、停媒体服务、恢复菜单音乐 */
+	function stopPreviewFully():Void
+	{
+		#if android
+		if (nativePreviewActive) stopNativePreview();
+		#end
+		FlxG.sound.music.stop();
+		backend.FreeplayMediaController.stop();
+		_mediaWasPlaying = false;
+		clearPreviewSounds();
+		destroyFreeplayVocals();
+		FlxG.sound.music.volume = 0;
+		instPlaying = -1;
+		player.playingMusic = false;
+		player.switchPlayMusic();
+
+		Conductor.songPosition = 0;
+		lastBeatHit = -1;
+
+		bpmText.alpha = 0;
+		bpmTextBG.alpha = 0;
+		bpmDisplayTime = -1;
+		lastBPM = -1;
+		lastBpmRampEnd = null;
+		lastInRamp = false;
+		bpmRampFlashTime = -1;
+
+		FlxG.sound.playMusic(Paths.menuMusicAudio(), 0);
+		FlxTween.tween(FlxG.sound.music, {volume: 1}, 1);
 	}
 
 	function changeSelection(change:Int = 0, playSound:Bool = true)

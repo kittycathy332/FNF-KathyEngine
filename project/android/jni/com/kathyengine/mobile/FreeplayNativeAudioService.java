@@ -221,7 +221,7 @@ public class FreeplayNativeAudioService extends Service {
 			@Override public void onCompletion() {
 				// 播放线程回调：post 到主线程切歌，避免在当前播放线程里 stop 自己
 				if (myGen == playGeneration) handler.post(new Runnable() {
-					@Override public void run() { if (myGen == playGeneration) skip(1); }
+					@Override public void run() { if (myGen == playGeneration) onTrackComplete(); }
 				});
 			}
 			@Override public void onError(String err) {
@@ -284,7 +284,7 @@ public class FreeplayNativeAudioService extends Service {
 			});
 			mp.setOnCompletionListener(new MediaPlayer.OnCompletionListener() {
 				@Override public void onCompletion(MediaPlayer m) {
-					if (myGen == playGeneration) skip(1); // 播完自动下一曲
+					if (myGen == playGeneration) onTrackComplete(); // 按播放模式处理播完
 				}
 			});
 			mp.setOnErrorListener(new MediaPlayer.OnErrorListener() {
@@ -310,6 +310,23 @@ public class FreeplayNativeAudioService extends Service {
 		int next = (curIndex + delta) % playlist.size();
 		if (next < 0) next += playlist.size();
 		startPlayback(next, 0, rate);
+	}
+
+	/** 一首播完：按播放模式决定行为（手动切歌仍用 skip，不受此限） */
+	private void onTrackComplete() {
+		if (playlist.isEmpty()) return;
+		int mode = FreeplayBridge.getPlayMode();
+		if (mode == FreeplayBridge.MODE_SINGLE) {
+			// 单曲循环：从头重播当前曲
+			startPlayback(curIndex, 0, rate);
+		} else if (mode == FreeplayBridge.MODE_SEQUENCE && curIndex >= playlist.size() - 1) {
+			// 顺序播放且已是最后一首：停止，不切歌
+			stopAll();
+			lastErr = "";
+		} else {
+			// 列表循环：下一首（末尾回绕由 skip 的取模处理）
+			skip(1);
+		}
 	}
 
 	private void toggle() { if (isPlayingNow()) pause(); else resume(); }

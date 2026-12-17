@@ -4,6 +4,7 @@ import android.media.AudioFormat;
 import android.media.AudioManager;
 import android.media.AudioTrack;
 import android.media.MediaMetadataRetriever;
+import android.os.Process;
 
 import java.util.ArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
@@ -77,6 +78,9 @@ public final class AddressablePcmPlayer {
 
 		decodeThread = new Thread(new Runnable() {
 			@Override public void run() {
+				// 提权到音频线程优先级：默认优先级在大小核调度下容易被丢到小核、频率拉不满，
+				// 导致编码追不上播放。THREAD_PRIORITY_AUDIO(-16) 让系统优先调度并拉高频率。
+				boostSelf();
 				boolean ok = false;
 				try {
 					// 异步探测时长（不阻塞调用线程）
@@ -119,6 +123,7 @@ public final class AddressablePcmPlayer {
 
 		playThread = new Thread(new Runnable() {
 			@Override public void run() {
+				boostSelf(); // AudioTrack 喂数也要及时，避免 underrun 卡顿
 				short[] buf = new short[READ_SAMPLES];
 				while (!cancel.get()) {
 					AudioTrack at = track;
@@ -228,6 +233,11 @@ public final class AddressablePcmPlayer {
 
 	private static void sleep(long ms) {
 		try { Thread.sleep(ms); } catch (InterruptedException e) {}
+	}
+
+	/** 把当前线程提权到音频优先级，尽量拉满大核频率、避免被丢到小核 */
+	private static void boostSelf() {
+		try { Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO); } catch (Throwable t) {}
 	}
 
 	private static long readDuration(String path) {

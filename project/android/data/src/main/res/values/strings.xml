@@ -14,4 +14,8 @@
 	<string name="fmedia_play">Play</string>
 	<string name="fmedia_pause">Pause</string>
 	<string name="fmedia_nowplaying">Now previewing</string>
+	<string name="fmedia_close">Close</string>
+	<string name="fmedia_mode_single">Single</string>
+	<string name="fmedia_mode_loop">Loop all</string>
+	<string name="fmedia_mode_sequence">In order</string>
 </resources>

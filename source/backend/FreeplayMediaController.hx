@@ -20,6 +20,8 @@ class FreeplayMediaController
 		#if android
 		try
 		{
+			// 清掉上次 X 关闭残留的 stop 标志，避免本次刚进入就被误判退出
+			mobile.backend.MobileUtil.clearFreeplayStopRequest();
 			// 路径参数仅为兼容 JNI 签名，Java 侧已忽略（状态走内存桥）
 			mobile.backend.MobileUtil.startFreeplayMediaService('', '');
 			active = true;
@@ -168,7 +170,8 @@ class FreeplayMediaController
 			if (cmd == null) return CMD_NONE;
 			cmd = StringTools.trim(cmd);
 			var isSeek:Bool = cmd.startsWith('seek|');
-			if (cmd != 'next' && cmd != 'prev' && cmd != 'toggle' && cmd != 'play' && cmd != 'pause' && !isSeek)
+			if (cmd != 'next' && cmd != 'prev' && cmd != 'toggle' && cmd != 'play' && cmd != 'pause'
+				&& cmd != 'stop' && !isSeek)
 				return CMD_NONE;
 			return cmd;
 		}

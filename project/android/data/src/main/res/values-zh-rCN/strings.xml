@@ -14,4 +14,8 @@
 	<string name="fmedia_play">播放</string>
 	<string name="fmedia_pause">暂停</string>
 	<string name="fmedia_nowplaying">正在试听</string>
+	<string name="fmedia_close">关闭</string>
+	<string name="fmedia_mode_single">单曲循环</string>
+	<string name="fmedia_mode_loop">列表循环</string>
+	<string name="fmedia_mode_sequence">顺序播放</string>
 </resources>

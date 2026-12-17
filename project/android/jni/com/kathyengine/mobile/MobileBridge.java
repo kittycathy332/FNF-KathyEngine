@@ -313,6 +313,15 @@ public class MobileBridge {
 	/** 设置混音 WAV 缓存目录（唯一必须落盘的数据，Haxe start 时推一次） */
 	public static void setFreeplayMixDir(String dir) { FreeplayBridge.setMixDir(dir); }
 
+	/** Haxe 推送/读取播放模式（0单曲 1列表 2顺序） */
+	public static void pushFreeplayPlayMode(int mode) { FreeplayBridge.setPlayMode(mode); }
+	public static int getFreeplayPlayMode() { return FreeplayBridge.getPlayMode(); }
+
+	/** X 关闭请求：独立标志位，两条试听路径通用 */
+	public static void requestFreeplayStop() { FreeplayBridge.requestStop(); }
+	public static boolean isFreeplayStopRequested() { return FreeplayBridge.isStopRequested(); }
+	public static void clearFreeplayStopRequest() { FreeplayBridge.clearStopRequest(); }
+
 	// ------------------------------------------------------------------
 	// 后台伴奏播放（阶段1：切后台时 Java MediaPlayer 接管 Inst 单轨）
 	// ------------------------------------------------------------------

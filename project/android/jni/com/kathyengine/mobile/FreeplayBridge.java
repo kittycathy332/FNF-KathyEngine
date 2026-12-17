@@ -23,6 +23,20 @@ public final class FreeplayBridge {
 
 	private static final Object LOCK = new Object();
 
+	// 播放模式：0=单曲循环, 1=列表循环, 2=顺序播放（播完末尾停止）。默认列表循环
+	private static volatile int playMode = 1;
+	public static final int MODE_SINGLE = 0, MODE_LOOP = 1, MODE_SEQUENCE = 2;
+
+	public static void setPlayMode(int m) {
+		playMode = (m >= MODE_SINGLE && m <= MODE_SEQUENCE) ? m : MODE_LOOP;
+	}
+	public static int getPlayMode() { return playMode; }
+	public static int cyclePlayMode() { // 通知按钮循环切换
+		int next = (playMode + 1) % 3;
+		playMode = next;
+		return next;
+	}
+
 	// ---- 媒体卡片状态（Haxe → MediaService）----
 	private static volatile boolean mediaActive = false;
 	private static String cardTitle = "";
@@ -89,6 +103,12 @@ public final class FreeplayBridge {
 		synchronized (LOCK) { cardIconPath = ""; }
 	}
 	public static String getCardIconPath() { return cardIconPath; }
+
+	// X 关闭请求：独立标志位，不走命令队列（避免被普通命令消费逻辑吞掉/竞态）
+	private static volatile boolean stopRequested = false;
+	public static void requestStop() { stopRequested = true; }
+	public static boolean isStopRequested() { return stopRequested; }
+	public static void clearStopRequest() { stopRequested = false; }
 
 	public static void postMediaCommand(String cmd) {
 		if (cmd != null && cmd.length() > 0) mediaCommands.offer(cmd);

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 顺序播放：列表行 + 向下的递进箭头（到底即止，不循环） -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="24"
+    android:viewportHeight="24">
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M5,5h10v2H5V5zM5,9h10v2H5V9zM5,13h10v2H5v-2z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M17,13l4,4l-4,4v-2.5h-4v-3h4V13z" />
+</vector>

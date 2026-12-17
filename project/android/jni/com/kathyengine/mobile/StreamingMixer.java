@@ -9,6 +9,7 @@ import java.io.RandomAccessFile;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
 import java.nio.ShortBuffer;
+import java.util.Arrays;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -165,51 +166,60 @@ public final class StreamingMixer {
 		boolean valid() { return codec != null; }
 		boolean eos() { return outputEos; }
 
-		/** 尝试产出一小块 PCM；无输出返回 null 并置 eos 或等待 */
+		/**
+		 * 批量产 PCM：一次调用尽量把输入队列喂满、并把输出攒够 wantSamples 再返回。
+		 * 旧版每次只喂一帧/取一帧、超时 0，主循环要空转几十轮才凑够一个 CHUNK，
+		 * JNI dequeue 调用和 short[] 分配开销巨大，编码追不上播放。批量后吞吐显著提升。
+		 */
 		short[] pump(int wantSamples) {
 			if (outputEos) return null;
-			// 喂输入（非阻塞，超时 0）
+			// 1) 批量喂输入：能塞多少塞多少（非阻塞）
 			if (!inputEos) {
-				int idx = codec.dequeueInputBuffer(0);
-				if (idx >= 0) {
+				while (true) {
+					int idx = codec.dequeueInputBuffer(0);
+					if (idx < 0) break; // 输入队列满，等下一轮
 					ByteBuffer b = inBufs[idx];
 					b.clear();
 					int n = ex.readSampleData(b, 0);
 					if (n < 0) {
 						codec.queueInputBuffer(idx, 0, 0, 0, MediaCodec.BUFFER_FLAG_END_OF_STREAM);
 						inputEos = true;
+						break;
 					} else {
 						codec.queueInputBuffer(idx, 0, n, ex.getSampleTime(), 0);
 						ex.advance();
 					}
 				}
 			}
-			// 取输出（超时 0）
-			int idx = codec.dequeueOutputBuffer(info, 0);
-			if (idx == MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED) {
-				// 用 getOutputBuffer(idx) 动态获取，无需重建数组
-				return null;
+			// 2) 批量取输出：攒够 wantSamples 或没有更多可用为止
+			short[] acc = new short[wantSamples * 2];
+			int accLen = 0;
+			while (accLen < wantSamples) {
+				int idx = codec.dequeueOutputBuffer(info, 0);
+				if (idx == MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED) continue;
+				if (idx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+					MediaFormat of = codec.getOutputFormat();
+					if (of.containsKey(MediaFormat.KEY_SAMPLE_RATE)) sampleRate = of.getInteger(MediaFormat.KEY_SAMPLE_RATE);
+					if (of.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) channels = of.getInteger(MediaFormat.KEY_CHANNEL_COUNT);
+					continue;
+				}
+				if (idx < 0) break; // TRY_AGAIN_LATER：解码器暂无输出
+				boolean eos = (info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
+				if (info.size > 0) {
+					ByteBuffer ob = codec.getOutputBuffer(idx).order(ByteOrder.LITTLE_ENDIAN);
+					ob.position(info.offset);
+					ob.limit(info.offset + info.size);
+					int n = info.size / 2;
+					if (accLen + n > acc.length) acc = Arrays.copyOf(acc, accLen + n);
+					ShortBuffer sb = ob.asShortBuffer();
+					sb.get(acc, accLen, n);
+					accLen += n;
+				}
+				codec.releaseOutputBuffer(idx, false);
+				if (eos) { outputEos = true; break; }
 			}
-			if (idx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
-				MediaFormat of = codec.getOutputFormat();
-				if (of.containsKey(MediaFormat.KEY_SAMPLE_RATE)) sampleRate = of.getInteger(MediaFormat.KEY_SAMPLE_RATE);
-				if (of.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) channels = of.getInteger(MediaFormat.KEY_CHANNEL_COUNT);
-				return null;
-			}
-			if (idx < 0) return null; // TRY_AGAIN_LATER
-			short[] pcm = null;
-			if ((info.flags & MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) {
-				outputEos = true;
-			} else if (info.size > 0) {
-				ByteBuffer ob = codec.getOutputBuffer(idx).order(ByteOrder.LITTLE_ENDIAN);
-				ob.position(info.offset);
-				ob.limit(info.offset + info.size);
-				ShortBuffer sb = ob.asShortBuffer();
-				pcm = new short[info.size / 2];
-				sb.get(pcm);
-			}
-			codec.releaseOutputBuffer(idx, false);
-			return pcm;
+			if (accLen <= 0) return null;
+			return accLen == acc.length ? acc : Arrays.copyOf(acc, accLen);
 		}
 
 		void close() {
@@ -253,6 +263,10 @@ public final class StreamingMixer {
 		private final int sampleRate;
 		private final File outFile;
 		private long dataLen = 0;
+		// 写缓冲：攒够 64KB 再落盘，避免每个 4096-sample chunk 都触发一次
+		// ByteBuffer 分配 + 系统调用，阻塞解码线程导致编码追不上播放。
+		private final byte[] buf = new byte[64 * 1024];
+		private int bufLen = 0;
 
 		public WavWriter(String path, int sampleRate, int channels) throws Exception {
 			this.channels = channels;
@@ -267,14 +281,30 @@ public final class StreamingMixer {
 		}
 
 		public void write(short[] pcm, int len) throws Exception {
-			ByteBuffer bb = ByteBuffer.allocate(len * 2).order(ByteOrder.LITTLE_ENDIAN);
-			for (int i = 0; i < len; i++) bb.putShort(pcm[i]);
-			raf.write(bb.array());
+			int off = 0;
+			while (off < len) {
+				int room = buf.length - bufLen;
+				int n = Math.min(room, (len - off) * 2);
+				// 按 short 边界转换（n 必为偶数，因为 room 与 (len-off)*2 都是偶数）
+				for (int i = 0; i < n; i += 2) {
+					short s = pcm[off + i / 2];
+					buf[bufLen + i] = (byte) s;
+					buf[bufLen + i + 1] = (byte) (s >> 8);
+				}
+				bufLen += n;
+				off += n / 2;
+				if (bufLen >= buf.length) flushBuf();
+			}
 			dataLen += len * 2;
+		}
+
+		private void flushBuf() throws Exception {
+			if (bufLen > 0) { raf.write(buf, 0, bufLen); bufLen = 0; }
 		}
 
 	public void finish() {
 		try {
+				flushBuf();
 				raf.seek(0);
 				byte[] h = new byte[44];
 				putAscii(h, 0, "RIFF");
