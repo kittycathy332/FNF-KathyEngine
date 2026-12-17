@@ -8,10 +8,9 @@ import android.app.Service;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ServiceInfo;
+import android.content.res.Configuration;
 import android.graphics.Bitmap;
-import android.graphics.Canvas;
-import android.graphics.Paint;
-import android.graphics.drawable.Drawable;
+import android.graphics.BitmapFactory;
 import android.media.MediaMetadata;
 import android.media.session.MediaSession;
 import android.media.session.PlaybackState;
@@ -20,27 +19,14 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 
-import java.io.BufferedReader;
-import java.io.FileReader;
-import java.io.FileWriter;
-
 /**
  * Freeplay 试听的媒体卡片前台服务。
  *
- * 音频播放仍由 Haxe 侧（FlxG.sound.music + 人声双轨 + 流式解码）负责——
- * 保留试听的全部特性；本服务只负责「原生媒体卡片」这一层：
- * - MediaSession + MediaStyle 通知：曲名/模组名/进度时间 + 播放暂停/上一曲/下一曲；
- * - 与 Haxe 用两个文件通信（和预解码同一套成熟机制，跨线程安全）：
- *     状态文件 Haxe→Java：title|mod|durationMs|positionMs|playing|songIndex|totalSongs
- *     控制文件 Java→Haxe：next / prev / toggle / none（按钮点击写入）
- * - 通知按钮/系统媒体按钮写控制文件；Haxe 在 update() 消费并切歌，同步游戏内选中项。
- *
- * 不使用 MediaPlayer：音频源在 Haxe 侧，Java 只做展示与控制转发。
+ * 与游戏同进程，所有状态/控制/封面都走进程内 FreeplayBridge 内存桥——
+ * 不落盘、不轮询文件。Haxe 推状态到桥，本服务读桥刷通知；按钮写桥命令队列，
+ * Haxe 在 update() 里拉取。原生后端激活时按钮直接转发给原生引擎（后台也能响应）。
  */
 public class FreeplayMediaService extends Service {
-	public static final String EXTRA_STATE_PATH = "kathyengine_fmedia_state";
-	public static final String EXTRA_CONTROL_PATH = "kathyengine_fmedia_control";
-
 	private static final String ACTION_TOGGLE = "com.kathyengine.mobile.FMEDIA_TOGGLE";
 	private static final String ACTION_NEXT = "com.kathyengine.mobile.FMEDIA_NEXT";
 	private static final String ACTION_PREV = "com.kathyengine.mobile.FMEDIA_PREV";
@@ -48,17 +34,14 @@ public class FreeplayMediaService extends Service {
 
 	private static final String CHANNEL_ID = "kathyengine_freeplay_media";
 	private static final int NOTIFICATION_ID = 0x4B544D45; // "KTME"
-
 	private static final long POLL_MS = 300L;
 
 	private Handler handler;
 	private Runnable pollTask;
 	private MediaSession mediaSession;
-	private String statePath;
-	private String controlPath;
 	private boolean running = false;
 
-	// 最近一次状态（供通知/MediaSession 展示）
+	// 最近一次状态快照（供通知/MediaSession 展示）
 	private String curTitle = "";
 	private String curMod = "";
 	private long curDuration = 0;
@@ -66,6 +49,11 @@ public class FreeplayMediaService extends Service {
 	private boolean curPlaying = false;
 	private int curIndex = 0;
 	private int curTotal = 0;
+
+	// 封面图标缓存：路径 / 播放态 / uiMode 任一变化才重建（含右下角状态徽章），避免每 300ms 重复解码
+	private String lastIconAbs = "";
+	private boolean lastIconPlaying = false;
+	private Bitmap lastIconBmp = null;
 
 	@Override
 	public void onCreate() {
@@ -77,23 +65,17 @@ public class FreeplayMediaService extends Service {
 	@Override
 	public int onStartCommand(Intent intent, int flags, int startId) {
 		if (intent != null) {
-			String s = intent.getStringExtra(EXTRA_STATE_PATH);
-			if (s != null) statePath = s;
-			String c = intent.getStringExtra(EXTRA_CONTROL_PATH);
-			if (c != null) controlPath = c;
-
 			String action = intent.getAction();
 			if (action != null) {
-				// 原生后端激活时，把按钮直接转发给原生引擎（后台也能响应，不依赖 Haxe）
-				if (isNativeActive()) {
+				if (FreeplayBridge.isNativeActive()) {
 					if (ACTION_TOGGLE.equals(action)) forwardToNative(FreeplayNativeAudioService.ACTION_TOGGLE);
 					else if (ACTION_NEXT.equals(action)) forwardToNative(FreeplayNativeAudioService.ACTION_NEXT);
 					else if (ACTION_PREV.equals(action)) forwardToNative(FreeplayNativeAudioService.ACTION_PREV);
 					else if (ACTION_STOP.equals(action)) { stopSelfSafely(); return START_NOT_STICKY; }
 				} else {
-					if (ACTION_TOGGLE.equals(action)) writeControl("toggle");
-					else if (ACTION_NEXT.equals(action)) writeControl("next");
-					else if (ACTION_PREV.equals(action)) writeControl("prev");
+					if (ACTION_TOGGLE.equals(action)) FreeplayBridge.postMediaCommand("toggle");
+					else if (ACTION_NEXT.equals(action)) FreeplayBridge.postMediaCommand("next");
+					else if (ACTION_PREV.equals(action)) FreeplayBridge.postMediaCommand("prev");
 					else if (ACTION_STOP.equals(action)) { stopSelfSafely(); return START_NOT_STICKY; }
 				}
 			}
@@ -119,25 +101,24 @@ public class FreeplayMediaService extends Service {
 			mediaSession = new MediaSession(this, "KathyEngineFreeplay");
 			mediaSession.setCallback(new MediaSession.Callback() {
 				@Override public void onPlay() {
-					if (isNativeActive()) forwardToNative(FreeplayNativeAudioService.ACTION_RESUME);
-					else writeControl("play");
+					if (FreeplayBridge.isNativeActive()) forwardToNative(FreeplayNativeAudioService.ACTION_RESUME);
+					else FreeplayBridge.postMediaCommand("play");
 				}
 				@Override public void onPause() {
-					if (isNativeActive()) forwardToNative(FreeplayNativeAudioService.ACTION_PAUSE);
-					else writeControl("pause");
+					if (FreeplayBridge.isNativeActive()) forwardToNative(FreeplayNativeAudioService.ACTION_PAUSE);
+					else FreeplayBridge.postMediaCommand("pause");
 				}
 				@Override public void onSkipToNext() {
-					if (isNativeActive()) forwardToNative(FreeplayNativeAudioService.ACTION_NEXT);
-					else writeControl("next");
+					if (FreeplayBridge.isNativeActive()) forwardToNative(FreeplayNativeAudioService.ACTION_NEXT);
+					else FreeplayBridge.postMediaCommand("next");
 				}
 				@Override public void onSkipToPrevious() {
-					if (isNativeActive()) forwardToNative(FreeplayNativeAudioService.ACTION_PREV);
-					else writeControl("prev");
+					if (FreeplayBridge.isNativeActive()) forwardToNative(FreeplayNativeAudioService.ACTION_PREV);
+					else FreeplayBridge.postMediaCommand("prev");
 				}
 				@Override public void onSeekTo(long pos) {
-					// 通知栏/耳机/车机的拖动进度请求
-					if (isNativeActive()) forwardSeekToNative(pos);
-					else writeControl("seek|" + pos);
+					if (FreeplayBridge.isNativeActive()) forwardSeekToNative(pos);
+					else FreeplayBridge.postMediaCommand("seek|" + pos);
 				}
 				@Override public void onStop() { stopSelfSafely(); }
 			});
@@ -149,42 +130,21 @@ public class FreeplayMediaService extends Service {
 		}
 	}
 
-	/** 轮询状态文件并更新通知 + MediaSession 元数据 */
+	/** 从内存桥读卡片状态快照，更新通知 + MediaSession 元数据 */
 	private void tick() {
-		String line;
-		if (isNativeActive()) {
-			// 原生后端激活：直接读原生引擎写的 media_state（Java→Java，后台也实时更新）
-			line = readNativeMediaState();
-		} else {
-			line = readState();
-		}
-		if (line == null) return;
-		String[] p = line.split("\\|");
-		if (p.length < 6) return;
+		if (!FreeplayBridge.isMediaActive() && !FreeplayBridge.isNativeActive()) return;
+		String[] p = FreeplayBridge.getCardSnapshot();
+		if (p == null || p.length < 7) return;
 		curTitle = p[0];
 		curMod = p[1];
 		curDuration = parseLong(p[2]);
 		curPosition = parseLong(p[3]);
 		curPlaying = "1".equals(p[4]);
 		curIndex = parseInt(p[5]);
-		curTotal = p.length >= 7 ? parseInt(p[6]) : 0;
+		curTotal = parseInt(p[6]);
 
 		updateMediaSession();
 		publish(false);
-	}
-
-	/** 读后台播放进度文件：positionMs|durationMs|playing|error（与 state/control 文件同目录） */
-	/** 读原生引擎写的媒体卡片状态（与 state 同目录） */
-	private String readNativeMediaState() {
-		try {
-			if (statePath == null) return null;
-			java.io.File parent = new java.io.File(statePath).getParentFile();
-			if (parent == null) return null;
-			java.io.File f = new java.io.File(parent, "freeplay_media_state.txt");
-			if (!f.exists()) return null;
-			BufferedReader r = new BufferedReader(new FileReader(f));
-			try { return r.readLine(); } finally { r.close(); }
-		} catch (Throwable t) { return null; }
 	}
 
 	private void updateMediaSession() {
@@ -251,14 +211,25 @@ public class FreeplayMediaService extends Service {
 		String time = formatTime(curPosition) + " / " + formatTime(curDuration);
 
 		try {
-			// MediaStyle：让系统识别为媒体通知（耳机/蓝牙按键可控制），并显示紧凑的媒体卡片
 			Notification.MediaStyle style = new Notification.MediaStyle();
 			if (mediaSession != null) style.setMediaSession(mediaSession.getSessionToken());
-			style.setShowActionsInCompactView(0, 1, 2); // 折叠态也显示 上一曲/播放/下一曲
+			style.setShowActionsInCompactView(0, 1, 2);
 			b.setStyle(style);
 		} catch (Throwable ignored) {}
 
-		b.setSmallIcon(com.kathyengine.data.R.drawable.ic_media_play)
+		Bitmap icon = getIconBitmap(curPlaying);
+		if (icon != null) b.setLargeIcon(icon);
+
+		// smallIcon（系统画在 largeIcon 右下角的角标）随播放态切换：
+		// 播放跟随系统（浅→light张嘴，深→dark闭嘴），暂停反转。
+		// 这样通知里只有一个软件 logo，同时表达状态与深浅色，不再另画徽章。
+		boolean night = isNightMode();
+		int smallIcon;
+		if (curPlaying) smallIcon = night ? com.kathyengine.data.R.drawable.ic_logo_dark
+										  : com.kathyengine.data.R.drawable.ic_logo_light;
+		else smallIcon = night ? com.kathyengine.data.R.drawable.ic_logo_light
+							   : com.kathyengine.data.R.drawable.ic_logo_dark;
+		b.setSmallIcon(smallIcon)
 			.setContentTitle(curTitle.length() > 0 ? curTitle
 				: getString(com.kathyengine.data.R.string.fmedia_nowplaying))
 			.setContentText(sub)
@@ -272,7 +243,6 @@ public class FreeplayMediaService extends Service {
 		if (Build.VERSION.SDK_INT < 26) b.setPriority(Notification.PRIORITY_LOW);
 		if (contentPi != null) b.setContentIntent(contentPi);
 
-		// 三个控制按钮
 		b.addAction(new Notification.Action.Builder(null,
 			getString(com.kathyengine.data.R.string.fmedia_prev), actionIntent(ACTION_PREV, 1)).build())
 		 .addAction(new Notification.Action.Builder(null,
@@ -290,19 +260,6 @@ public class FreeplayMediaService extends Service {
 		int flags = PendingIntent.FLAG_UPDATE_CURRENT;
 		if (Build.VERSION.SDK_INT >= 31) flags |= PendingIntent.FLAG_IMMUTABLE;
 		return PendingIntent.getService(this, reqCode, i, flags);
-	}
-
-	/** 原生后端是否激活（标志文件在 state 同目录） */
-	private boolean isNativeActive() {
-		if (statePath == null) return false;
-		try {
-			java.io.File parent = new java.io.File(statePath).getParentFile();
-			if (parent == null) return false;
-			java.io.File f = new java.io.File(parent, "freeplay_native_active.txt");
-			if (!f.exists()) return false;
-			BufferedReader r = new BufferedReader(new FileReader(f));
-			try { return "1".equals(String.valueOf(r.readLine()).trim()); } finally { r.close(); }
-		} catch (Throwable t) { return false; }
 	}
 
 	/** 把媒体卡片按钮直接转发给原生引擎 */
@@ -324,27 +281,6 @@ public class FreeplayMediaService extends Service {
 		} catch (Throwable t) {}
 	}
 
-	private void writeControl(String cmd) {
-		if (controlPath == null) return;
-		try {
-			FileWriter fw = new FileWriter(controlPath, false);
-			try { fw.write(cmd); } finally { fw.close(); }
-		} catch (Throwable t) {}
-	}
-
-	private String readState() {
-		if (statePath == null) return null;
-		BufferedReader r = null;
-		try {
-			r = new BufferedReader(new FileReader(statePath));
-			return r.readLine();
-		} catch (Throwable t) {
-			return null;
-		} finally {
-			if (r != null) { try { r.close(); } catch (Throwable ignored) {} }
-		}
-	}
-
 	private void ensureChannel() {
 		if (Build.VERSION.SDK_INT < 26) return;
 		try {
@@ -358,6 +294,74 @@ public class FreeplayMediaService extends Service {
 			ch.enableVibration(false);
 			nm.createNotificationChannel(ch);
 		} catch (Throwable t) {}
+	}
+
+	/**
+	 * 取通知封面图标：播放时取 lose 帧（第1帧），暂停时取 default 帧（第0帧）。
+	 * 图标路径来自内存桥（Haxe 推来的源文件路径，不落盘）；Java 同进程直接解码。
+	 * 右下角叠加状态徽章：播放跟随系统 uiMode（浅=张嘴/深=闭嘴），暂停反转。
+	 */
+	private Bitmap getIconBitmap(boolean playing) {
+		String raw = FreeplayBridge.getCardIconPath();
+		if (raw == null || raw.length() == 0) {
+			recycleIconCache();
+			return null;
+		}
+		// 支持候选路径串（';' 分隔）：挑第一个存在的。普通模式推单路径，原生模式推候选串。
+		String abs = raw;
+		if (raw.indexOf(';') >= 0) {
+			abs = null;
+			String[] cands = raw.split(";");
+			for (String c : cands) {
+				if (c != null && c.length() > 0 && new java.io.File(c).exists()) { abs = c; break; }
+			}
+			if (abs == null) { recycleIconCache(); return null; }
+		} else if (!new java.io.File(abs).exists()) {
+			recycleIconCache();
+			return null;
+		}
+		// 缓存 key：路径 + 播放态。封面只随播放帧（lose/default）变，不含徽章。
+		if (lastIconBmp != null && abs.equals(lastIconAbs) && playing == lastIconPlaying)
+			return lastIconBmp;
+
+		Bitmap src = null;
+		try {
+			src = BitmapFactory.decodeFile(abs);
+			if (src == null || src.getWidth() <= 0 || src.getHeight() <= 0) {
+				recycleIconCache(); return null;
+			}
+			int frames = Math.max(1, Math.round((float) src.getWidth() / (float) src.getHeight()));
+			int frameW = src.getWidth() / frames;
+			int idx = playing ? 1 : 0;
+			if (idx >= frames) idx = 0; // 单帧图标兜底
+			int x = idx * frameW;
+			if (x + frameW > src.getWidth()) x = 0;
+			Bitmap cropped = Bitmap.createBitmap(src, x, 0, frameW, src.getHeight());
+
+			recycleIconCache();
+			lastIconBmp = cropped;
+			lastIconAbs = abs;
+			lastIconPlaying = playing;
+			return lastIconBmp;
+		} catch (Throwable t) {
+			recycleIconCache();
+			return null;
+		} finally {
+			if (src != null && lastIconBmp != src) { try { src.recycle(); } catch (Throwable t) {} }
+		}
+	}
+
+	/** 当前是否深色模式 */
+	private boolean isNightMode() {
+		try {
+			int ui = getResources().getConfiguration().uiMode & Configuration.UI_MODE_NIGHT_MASK;
+			return ui == Configuration.UI_MODE_NIGHT_YES;
+		} catch (Throwable t) { return false; }
+	}
+
+	private void recycleIconCache() {
+		if (lastIconBmp != null) { try { lastIconBmp.recycle(); } catch (Throwable t) {} lastIconBmp = null; }
+		lastIconAbs = "";
 	}
 
 	private int getAccentColor() {
@@ -378,13 +382,14 @@ public class FreeplayMediaService extends Service {
 	private static long parseLong(String s) {
 		try { return Long.parseLong(s.trim()); } catch (Throwable t) { return 0; }
 	}
-
 	private static int parseInt(String s) {
 		try { return Integer.parseInt(s.trim()); } catch (Throwable t) { return 0; }
 	}
 
 	private void stopSelfSafely() {
+		if (FreeplayBridge.isNativeActive()) forwardToNative(FreeplayNativeAudioService.ACTION_STOP);
 		running = false;
+		recycleIconCache();
 		if (handler != null && pollTask != null) handler.removeCallbacks(pollTask);
 		try { stopForeground(true); } catch (Throwable t) {}
 		if (mediaSession != null) {

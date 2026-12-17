@@ -86,8 +86,9 @@ public final class StreamingMixer {
 						short[] di = ib.pop(CHUNK_SAMPLES);
 						short[] dv = (vocalDec != null) ? vb.pop(CHUNK_SAMPLES) : null;
 						for (int i = 0; i < CHUNK_SAMPLES; i++) {
-							int v = di[i];
-							if (dv != null) v += dv[i];
+							int v;
+							if (dv != null) v = (di[i] >> 1) + (dv[i] >> 1); // 双轨各减半，避免削波
+							else v = di[i];
 							mix[i] = (short) Math.max(-32768, Math.min(32767, v));
 						}
 						if (!sink.onChunk(mix, CHUNK_SAMPLES)) return false;
@@ -105,8 +106,10 @@ public final class StreamingMixer {
 						short[] dv = (vocalDec != null) ? vb.pop(n) : null;
 						short[] mix = new short[n];
 						for (int i = 0; i < n; i++) {
-							int v = (i < di.length ? di[i] : 0);
-							if (dv != null && i < dv.length) v += dv[i];
+							int v;
+							boolean both = dv != null && i < dv.length && i < di.length;
+							if (both) v = (di[i] >> 1) + (dv[i] >> 1); // 双轨各减半，避免削波
+							else v = (i < di.length ? di[i] : ((dv != null && i < dv.length) ? dv[i] : 0));
 							mix[i] = (short) Math.max(-32768, Math.min(32767, v));
 						}
 						if (!sink.onChunk(mix, n)) return false;

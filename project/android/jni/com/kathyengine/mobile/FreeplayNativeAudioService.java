@@ -1,36 +1,38 @@
 package com.kathyengine.mobile;
 
 import android.app.Service;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
-import android.media.AudioFormat;
+import android.content.IntentFilter;
 import android.media.AudioManager;
-import android.media.AudioTrack;
 import android.media.MediaPlayer;
 import android.os.IBinder;
 
-import java.io.BufferedReader;
 import java.io.File;
-import java.io.FileReader;
-import java.io.FileWriter;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * Freeplay 试听的 Android 原生音频后端（预混音单轨版）。
+ * Freeplay 试听的 Android 原生音频后端（可寻址 PCM 引擎 + WAV 缓存双路径）。
  *
- * 关键改变：Inst + 人声在后台用 AudioMixer 预混成一条 WAV，用「单个 MediaPlayer」播放。
- * 单轨 = 绝对同步：无双轨时钟漂移、无 seek 竞态、无纠偏卡顿。
+ * 两条播放路径：
+ * - 缓存命中（完整 WAV）：单个 MediaPlayer 秒开，支持即时 seek / 变速；
+ * - 缓存 miss：AddressablePcmPlayer 边解码边播（首批 PCM 到位即出声），
+ *    PCM 全量驻留内存 → 任意位置即时 seek；同时顺带写 WAV 缓存，下次秒开。
  *
- * 缓存：混音 WAV 放在 list 同目录 native_mix/ 下，文件名含源文件修改时间，
- * 源未变则复用。首次混音需几秒。
+ * 已修复：
+ * - 缓存 miss 期 pause/seek 即时生效（不再因 player==null 落空）；
+ * - 播完自动下一曲（OnCompletionListener / PCM completion 回调）；
+ * - 切歌 / stop 立即取消在途解码线程；
+ * - 音频焦点丢失（来电/其他 App）自动暂停；耳机拔出自动暂停；
+ * - 媒体卡片「停止」联动：ACTION_STOP 转发到本服务停播放。
  *
- * 通信：
- * - Haxe→Java 控制 ctrl：play|index|positionMs|rate / pause / resume / seek|ms / rate|val / next / prev / stop
- * - Haxe→Java 列表 list：每行 title|mod|instPath|vocalCandidates(;分隔)
- * - Java→Haxe 状态 state：pos|dur|playing|rate|index|err（err 含 mixing/mix_fail）
- * - Java→媒体卡片 mediaState：title|mod|dur|pos|playing|index|total
+ * 通信文件契约保持不变：
+ * - ctrl   Haxe→Java：play|index|positionMs|rate / pause / resume / seek|ms / rate|val / next / prev / stop
+ * - list   Haxe→Java：每行 title|mod|instPath|vocalCandidates(;分隔)
+ * - state  Java→Haxe：pos|dur|playing|rate|index|err
+ * - mediaState Java→媒体卡片：title|mod|dur|pos|playing|index|total
  *
  * 前台保活由 FreeplayMediaService 提供，本服务是普通后台 service。
  */
@@ -45,80 +47,58 @@ public class FreeplayNativeAudioService extends Service {
 	public static final String ACTION_PAUSE = "com.kathyengine.mobile.NA_PAUSE";
 	public static final String ACTION_RESUME = "com.kathyengine.mobile.NA_RESUME";
 	public static final String ACTION_SEEK = "com.kathyengine.mobile.NA_SEEK";
+	public static final String ACTION_STOP = "com.kathyengine.mobile.NA_STOP";
 	public static final String EXTRA_SEEK_POS = "kathyengine_na_seek_pos";
 
 	private static final long TICK_MS = 100L;
 
-	private String ctrlPath;
-	private String statePath;
-	private String listPath;
-	private String mediaStatePath;
+	// 状态/控制/列表全部走进程内 FreeplayBridge 内存桥，不再落盘。
+	// mixDir（混音 WAV 缓存目录）也从桥读；WAV 太大，是唯一必须落盘的数据。
 	private String mixDir;
 
-	private MediaPlayer player;
+	private MediaPlayer player;                 // 缓存命中路径
+	private AddressablePcmPlayer pcm;           // 缓存 miss 路径
+	private boolean usePcm = false;
+	private boolean pcmReady = false;
 	private float rate = 1.0f;
-	private String lastCtrlRaw = "";
 	private String lastErr = "";
 	private int playGeneration = 0;
-
-	// 流式播放（缓存 miss 时边解码边播）
-	private AudioTrack streamTrack;
-	private AtomicBoolean streamCancel = new AtomicBoolean(false);
-	private volatile boolean streaming = false;
-	private volatile long streamPosUs = 0;      // 已送 AudioTrack 的音频时长(us)
-	private volatile long positionMsBase = 0;   // 流式起播的绝对位置(ms)
-	private volatile long streamDurMs = 0;      // 流式阶段的总时长(从原文件读)
-	private volatile long pendingSeekMs = -1;   // >=0 表示流式期间收到 seek，混完后从此处播
-	private volatile boolean streamPlayStopped = false; // seek 后停止喂 AudioTrack，让混音全速跑完
-	private volatile long streamPausedAt = 0;   // 暂停时刻(用于估算已播位置)
-	private int streamSampleRate = 44100;
-	private int streamChannels = 2;
-	private volatile boolean pendingPauseAfterSwitch = false;
 
 	private final List<Track> playlist = new ArrayList<Track>();
 	private int curIndex = 0;
 
 	private android.os.Handler handler;
 	private Runnable tickTask;
+	private AudioManager audioManager;
+	private AudioManager.OnAudioFocusChangeListener afListener;
+	private BroadcastReceiver noisyReceiver;
 
 	private static class Track {
-		String title, mod, inst, vocal;
-		Track(String t, String m, String i, String v) { title = t; mod = m; inst = i; vocal = v; }
+		String title, mod, inst, vocal, icon;
+		Track(String t, String m, String i, String v, String ic) { title = t; mod = m; inst = i; vocal = v; icon = ic; }
 	}
 
 	@Override public void onCreate() {
 		super.onCreate();
 		handler = new android.os.Handler(android.os.Looper.getMainLooper());
+		audioManager = (AudioManager) getSystemService(Context.AUDIO_SERVICE);
+		setupAudioFocus();
+		registerNoisyReceiver();
 	}
 
 	@Override
 	public int onStartCommand(Intent intent, int flags, int startId) {
 		if (intent != null) {
-			String c = intent.getStringExtra(EXTRA_CTRL_PATH);
-			String s = intent.getStringExtra(EXTRA_STATE_PATH);
-			String l = intent.getStringExtra(EXTRA_LIST_PATH);
-			if (c != null) ctrlPath = c;
-			if (s != null) statePath = s;
-			if (l != null) listPath = l;
-			if (statePath != null) {
-				java.io.File parent = new java.io.File(statePath).getParentFile();
-				if (parent != null) mediaStatePath = new java.io.File(parent, "freeplay_media_state.txt").getAbsolutePath();
-			}
-			if (listPath != null) {
-				java.io.File parent = new java.io.File(listPath).getParentFile();
-				if (parent != null) mixDir = new java.io.File(parent, "native_mix").getAbsolutePath();
-			}
 			String action = intent.getAction();
 			if (ACTION_TOGGLE.equals(action)) toggle();
 			else if (ACTION_NEXT.equals(action)) skip(1);
 			else if (ACTION_PREV.equals(action)) skip(-1);
 			else if (ACTION_PAUSE.equals(action)) pause();
 			else if (ACTION_RESUME.equals(action)) resume();
-			else if (ACTION_SEEK.equals(action)) {
-				long pos = intent.getLongExtra(EXTRA_SEEK_POS, 0);
-				seekTo(pos);
-			}
+			else if (ACTION_SEEK.equals(action)) seekTo(intent.getLongExtra(EXTRA_SEEK_POS, 0));
+			else if (ACTION_STOP.equals(action)) { stopAll(); return START_NOT_STICKY; }
 		}
+		mixDir = FreeplayBridge.getMixDir();
 		loadPlaylist();
 		if (tickTask == null) {
 			tickTask = new Runnable() {
@@ -134,27 +114,52 @@ public class FreeplayNativeAudioService extends Service {
 		return START_STICKY;
 	}
 
-	private void loadPlaylist() {
-		if (listPath == null) return;
-		playlist.clear();
-		try {
-			BufferedReader r = new BufferedReader(new FileReader(listPath));
-			String line;
-			while ((line = r.readLine()) != null) {
-				String[] p = line.split("\\|", -1);
-				if (p.length >= 4) playlist.add(new Track(p[0], p[1], p[2], p[3]));
+	/** 音频焦点：来电/其他媒体 App 抢占时暂停，避免混音 */
+	private void setupAudioFocus() {
+		afListener = new AudioManager.OnAudioFocusChangeListener() {
+			@Override public void onAudioFocusChange(int focus) {
+				if (focus == AudioManager.AUDIOFOCUS_LOSS
+					|| focus == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
+					|| focus == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK) {
+					pause();
+				}
 			}
-			r.close();
+		};
+		try {
+			if (audioManager != null)
+				audioManager.requestAudioFocus(afListener, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN);
 		} catch (Throwable t) {}
 	}
 
+	/** 耳机拔出：ACTION_AUDIO_BECOMING_NOISY → 暂停，避免外放打扰 */
+	private void registerNoisyReceiver() {
+		noisyReceiver = new BroadcastReceiver() {
+			@Override public void onReceive(Context context, Intent intent) {
+				if (AudioManager.ACTION_AUDIO_BECOMING_NOISY.equals(intent.getAction())) pause();
+			}
+		};
+		try { registerReceiver(noisyReceiver, new IntentFilter(AudioManager.ACTION_AUDIO_BECOMING_NOISY)); }
+		catch (Throwable t) {}
+	}
+
+	private void loadPlaylist() {
+		playlist.clear();
+		String[] lines = FreeplayBridge.getNativePlaylist();
+		for (String line : lines) {
+			if (line == null) continue;
+			String[] p = line.split("\\|", -1);
+			if (p.length >= 4) {
+				String icon = p.length >= 5 ? p[4] : "-";
+				playlist.add(new Track(p[0], p[1], p[2], p[3], icon));
+			}
+		}
+	}
+
 	private void pollControl() {
-		if (ctrlPath == null) return;
-		File f = new File(ctrlPath);
-		if (!f.exists()) return;
-		String raw = readLine(ctrlPath);
-		if (raw == null || raw.length() == 0 || raw.equals(lastCtrlRaw)) return;
-		lastCtrlRaw = raw;
+		// 从内存桥拉取所有待处理命令（队列，逐条执行，不会像旧文件那样丢命令）
+		String raw;
+		while ((raw = FreeplayBridge.pollNativeCommand()) != null) {
+		if (raw.length() == 0) continue;
 		String[] p = raw.split("\\|");
 		String cmd = p[0];
 		try {
@@ -171,24 +176,29 @@ public class FreeplayNativeAudioService extends Service {
 		} catch (Throwable t) {
 			lastErr = "err:" + t.getMessage();
 		}
+		} // end while(pollNativeCommand)
 	}
 
 	/**
-	 * 起播：缓存命中直接 MediaPlayer 秒开；miss 则后台并行混完整首再播。
-	 * 单轨 MediaPlayer 播放 = 拖动永远即时、同步完美、无流式副作用。
+	 * 起播：缓存命中 → MediaPlayer 秒开；miss → 可寻址 PCM 引擎边解码边播。
 	 */
-	private void startPlayback(final int index, final long positionMs, float playbackRate) {
+	private void startPlayback(final int index, long positionMs, float playbackRate) {
 		stopAll();
 		if (index < 0 || index >= playlist.size()) return;
 		curIndex = index;
 		rate = playbackRate > 0 ? playbackRate : 1.0f;
 		final Track t = playlist.get(index);
+		// 切歌即更新封面图标：后台自治切歌时 Haxe update 已暂停，
+		// 由本引擎从列表里的候选串挑第一个存在的图标路径推给媒体服务。
+		String iconPath = pickIcon(t.icon);
+		if (iconPath != null) FreeplayBridge.setCardIconPath(iconPath);
 		final String vocalPath = pickVocal(t.vocal);
 		final int myGen = ++playGeneration;
 		final String wav = mixCachePath(t, vocalPath);
 
-		// 缓存命中且完整：秒开
+		// 缓存命中且完整：MediaPlayer 秒开
 		if (wav != null && isValidWav(wav)) {
+			usePcm = false;
 			lastErr = "";
 			playWav(wav, positionMs, myGen);
 			return;
@@ -199,20 +209,39 @@ public class FreeplayNativeAudioService extends Service {
 		}
 		if (wav == null) { lastErr = "mix_fail"; return; }
 
-		// 缓存 miss：后台并行混完整首（优化后约几秒），完成后 MediaPlayer 播放
+		// 缓存 miss：可寻址 PCM 引擎边解码边播，无需等整首混完
+		usePcm = true;
+		pcmReady = false;
 		lastErr = "mixing";
-		new Thread(new Runnable() {
-			@Override public void run() {
-				boolean ok = AudioMixer.mix(t.inst, vocalPath, wav);
-				if (myGen != playGeneration) return; // 期间切歌了
-				if (!ok) { lastErr = "mix_fail"; return; }
-				trimMixCache(new File(mixDir));
-				playWav(wav, positionMs, myGen);
+		final long pos = positionMs;
+		pcm = new AddressablePcmPlayer(new AddressablePcmPlayer.Listener() {
+			@Override public void onReady(int sampleRate, int channels, long durationMs) {
+				if (myGen == playGeneration) { pcmReady = true; lastErr = ""; }
 			}
-		}, "kathy-na-mix").start();
+			@Override public void onCompletion() {
+				// 播放线程回调：post 到主线程切歌，避免在当前播放线程里 stop 自己
+				if (myGen == playGeneration) handler.post(new Runnable() {
+					@Override public void run() { if (myGen == playGeneration) skip(1); }
+				});
+			}
+			@Override public void onError(String err) {
+				if (myGen == playGeneration) lastErr = err;
+			}
+		});
+		pcm.start(t.inst, vocalPath, wav, pos, rate);
 	}
 
-	/** 校验 WAV 缓存是否完整：RIFF/WAVE/data 头合法 + 头里的 data size 与文件长度吻合 */
+	private String mixCachePath(Track t, String vocalPath) {
+		if (mixDir == null) return null;
+		File dir = new File(mixDir);
+		if (!dir.exists()) dir.mkdirs();
+		long instMod = new File(t.inst).lastModified();
+		long vocMod = (vocalPath != null) ? new File(vocalPath).lastModified() : 0L;
+		String key = "mix_" + Math.abs((t.title + t.inst).hashCode()) + "_" + instMod + "_" + vocMod + ".wav";
+		return new File(dir, key).getAbsolutePath();
+	}
+
+	/** 校验 WAV 缓存是否完整 */
 	private static boolean isValidWav(String path) {
 		java.io.RandomAccessFile raf = null;
 		try {
@@ -221,13 +250,12 @@ public class FreeplayNativeAudioService extends Service {
 			raf = new java.io.RandomAccessFile(f, "r");
 			byte[] h = new byte[44];
 			raf.readFully(h);
-			String riff = new String(h, 0, 4, "US-ASCII");
-			String wave = new String(h, 8, 4, "US-ASCII");
-			String data = new String(h, 36, 4, "US-ASCII");
-			if (!"RIFF".equals(riff) || !"WAVE".equals(wave) || !"data".equals(data)) return false;
+			if (!"RIFF".equals(new String(h, 0, 4, "US-ASCII"))
+				|| !"WAVE".equals(new String(h, 8, 4, "US-ASCII"))
+				|| !"data".equals(new String(h, 36, 4, "US-ASCII"))) return false;
 			long dataSize = le32(h, 40) & 0xFFFFFFFFL;
 			if (dataSize <= 0) return false;
-			return f.length() >= 44L + dataSize; // 数据区完整
+			return f.length() >= 44L + dataSize;
 		} catch (Throwable t) {
 			return false;
 		} finally {
@@ -238,7 +266,6 @@ public class FreeplayNativeAudioService extends Service {
 		return (b[o] & 0xFF) | ((b[o+1] & 0xFF) << 8) | ((b[o+2] & 0xFF) << 16) | ((b[o+3] & 0xFF) << 24);
 	}
 
-	/** 用 MediaPlayer 播放完整 WAV（缓存命中或流式混完后调用） */
 	private void playWav(final String wav, final long positionMs, final int myGen) {
 		try {
 			MediaPlayer mp = new MediaPlayer();
@@ -253,13 +280,19 @@ public class FreeplayNativeAudioService extends Service {
 						if (seekTo > 0) m.seekTo(seekTo);
 					} catch (Throwable th) {}
 					try { m.start(); } catch (Throwable th) {}
-					if (pendingPauseAfterSwitch) {
-						pendingPauseAfterSwitch = false;
-						try { if (m.isPlaying()) m.pause(); } catch (Throwable th) {}
-					}
 				}
 			});
-			mp.setOnErrorListener(errListener);
+			mp.setOnCompletionListener(new MediaPlayer.OnCompletionListener() {
+				@Override public void onCompletion(MediaPlayer m) {
+					if (myGen == playGeneration) skip(1); // 播完自动下一曲
+				}
+			});
+			mp.setOnErrorListener(new MediaPlayer.OnErrorListener() {
+				@Override public boolean onError(MediaPlayer mp, int what, int extra) {
+					if (myGen == playGeneration) lastErr = "media_err:" + what + "/" + extra;
+					return true;
+				}
+			});
 			mp.prepareAsync();
 			if (myGen == playGeneration) {
 				player = mp;
@@ -272,135 +305,122 @@ public class FreeplayNativeAudioService extends Service {
 		}
 	}
 
-	/** 流式：AudioTrack 边解码边播，同时写 WAV；完成后切 MediaPlayer */
-	private void startStreaming(final Track t, final String vocalPath, final String wavPath,
-								final long positionMs, final int myGen) {
-		if (wavPath == null) { lastErr = "mix_fail"; return; }
-		final AtomicBoolean cancel = new AtomicBoolean(false);
-		streamCancel = cancel;
-		streaming = true;
-		streamPosUs = 0;
-		positionMsBase = positionMs;
-		streamPausedAt = 0; // 防止上一首的暂停态残留，导致解码闸门永久阻塞
-		streamPlayStopped = false;
-		pendingSeekMs = -1;
-		lastErr = "mixing";
-		// 读原曲时长供进度条显示（流式阶段 WAV 头未完成，拿不到时长）
-		streamDurMs = 0;
+	private void skip(int delta) {
+		if (playlist.isEmpty()) return;
+		int next = (curIndex + delta) % playlist.size();
+		if (next < 0) next += playlist.size();
+		startPlayback(next, 0, rate);
+	}
+
+	private void toggle() { if (isPlayingNow()) pause(); else resume(); }
+
+	private boolean isPlayingNow() {
+		if (usePcm && pcm != null) return pcm.isPlaying();
+		if (player != null) { try { return player.isPlaying(); } catch (Throwable t) {} }
+		return false;
+	}
+
+	private void pause() {
+		if (usePcm && pcm != null) { pcm.pause(); return; }
+		if (player != null) { try { if (player.isPlaying()) player.pause(); } catch (Throwable t) {} }
+	}
+
+	private void resume() {
+		if (usePcm && pcm != null) { pcm.resume(); return; }
+		if (player != null) { try { if (!player.isPlaying()) player.start(); } catch (Throwable t) {} }
+	}
+
+	private void seekTo(long ms) {
+		if (usePcm && pcm != null) { pcm.seekTo(ms); return; }
+		if (player != null) {
+			try { long d = player.getDuration(); player.seekTo((int) Math.max(0, Math.min(ms, d > 0 ? d - 1 : ms))); }
+			catch (Throwable t) {}
+		}
+	}
+
+	private void setRateAll(float r) {
+		rate = r > 0 ? r : 1.0f;
+		if (usePcm && pcm != null) { pcm.setRate(rate); return; }
+		if (player != null) setRate(player, rate);
+	}
+
+	private void setRate(MediaPlayer mp, float r) {
 		try {
-			android.media.MediaMetadataRetriever mmr = new android.media.MediaMetadataRetriever();
-			mmr.setDataSource(t.inst);
-			String d = mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION);
-			if (d != null) streamDurMs = Long.parseLong(d);
-			mmr.release();
-		} catch (Throwable th) {}
-
-		new Thread(new Runnable() {
-			@Override public void run() {
-				final StreamingMixer.WavWriter[] holder = new StreamingMixer.WavWriter[1];
-
-				boolean ok = StreamingMixer.stream(t.inst, vocalPath, new StreamingMixer.PcmSink() {
-					@Override public void onFormat(int sampleRate, int channels) {
-						streamSampleRate = sampleRate;
-						streamChannels = channels;
-						// 格式已知后才建 WavWriter
-						try { holder[0] = new StreamingMixer.WavWriter(wavPath, sampleRate, channels); }
-						catch (Throwable th) { if (myGen == playGeneration) lastErr = "wav_err:" + th.getMessage(); }
-						// 建 AudioTrack
-						int chCfg = channels >= 2 ? AudioFormat.CHANNEL_OUT_STEREO : AudioFormat.CHANNEL_OUT_MONO;
-						int minBuf = AudioTrack.getMinBufferSize(sampleRate, chCfg, AudioFormat.ENCODING_PCM_16BIT);
-						int buf = Math.max(minBuf * 2, sampleRate * channels * 2 / 4); // 约 250ms
-						try {
-							AudioTrack at = new AudioTrack(AudioManager.STREAM_MUSIC, sampleRate, chCfg,
-								AudioFormat.ENCODING_PCM_16BIT, buf, AudioTrack.MODE_STREAM);
-							at.play();
-							if (myGen == playGeneration) { streamTrack = at; lastErr = ""; }
-							else { at.release(); }
-						} catch (Throwable th) {
-							if (myGen == playGeneration) lastErr = "atrack_err:" + th.getMessage();
-						}
-					}
-					@Override public boolean onChunk(short[] pcm, int len) {
-						// 暂停闸门：暂停时阻塞解码线程，不再继续解码/写盘/喂数据，
-						// 避免"暂停后整首已解码完、恢复时跳到末尾"。等恢复或取消才继续。
-						while (streamPausedAt != 0 && !cancel.get() && myGen == playGeneration) {
-							try { Thread.sleep(30); } catch (InterruptedException e) { return false; }
-						}
-						if (cancel.get() || myGen != playGeneration) return false;
-						if (holder[0] != null) { try { holder[0].write(pcm, len); } catch (Throwable th) {} }
-						if (!streamPlayStopped) {
-							AudioTrack at = streamTrack;
-							if (at != null) { try { at.write(pcm, 0, len); } catch (Throwable th) {} }
-							streamPosUs += (long) len / Math.max(1, streamChannels) * 1000000L / streamSampleRate;
-						}
-						return true;
-					}
-				}, cancel);
-
-				// 收尾
-				if (myGen != playGeneration) {
-					if (holder[0] != null) holder[0].abort();
-					return;
-				}
-				if (holder[0] != null) {
-					// seek 时混音仍全速跑完(ok=true、cancel 未置)，正常 finish
-					if (ok && !cancel.get()) holder[0].finish();
-					else holder[0].abort();
-				}
-				if (pendingSeekMs >= 0 && ok && myGen == playGeneration) {
-					// seek 触发的混完：停 AudioTrack，用 MediaPlayer 从目标位置播
-					long target = pendingSeekMs;
-					pendingSeekMs = -1;
-					AudioTrack at = streamTrack;
-					if (at != null) { try { at.stop(); } catch (Throwable t) {} try { at.release(); } catch (Throwable t) {} streamTrack = null; }
-					streaming = false;
-					streamPlayStopped = false;
-					lastErr = "";
-					trimMixCache(new File(mixDir));
-					playWav(wavPathOf(t, vocalPath), target, myGen);
-					return;
-				}
-				if (!ok || cancel.get()) {
-					// 非取消的失败要明确标记，避免静默卡在 0:00/暂停态
-					if (myGen == playGeneration && !cancel.get() && (lastErr == null || lastErr.length() == 0))
-						lastErr = "mix_fail";
-					AudioTrack at = streamTrack;
-					if (at != null) { try { at.stop(); } catch (Throwable t) {} try { at.release(); } catch (Throwable t) {} streamTrack = null; }
-					streaming = false;
-					return;
-				}
-				// 混音写完 WAV 后不切 MediaPlayer：AudioTrack.write 在缓冲满时阻塞，
-				// 会按实时速度自然播完整首。切换反而可能因缓冲未播完而错位。
-				// 缓存已生成，下次再播（或切回来）自动走 MediaPlayer 秒开，支持 seek/变速。
-				// 等缓冲排空后释放 AudioTrack（约 400ms）。
-				streaming = false;
-				streamPausedAt = 0;
-				lastErr = "";
-				trimMixCache(new File(mixDir));
-				try { Thread.sleep(400); } catch (InterruptedException e) {}
-				if (myGen == playGeneration && streamTrack != null) {
-					AudioTrack at = streamTrack;
-					try { at.stop(); } catch (Throwable t) {}
-					try { at.release(); } catch (Throwable t) {}
-					streamTrack = null;
-				}
+			if (android.os.Build.VERSION.SDK_INT >= 23) {
+				android.media.PlaybackParams pp = mp.getPlaybackParams();
+				pp.setSpeed(r); pp.setPitch(r);
+				mp.setPlaybackParams(pp);
 			}
-		}, "kathy-na-stream").start();
+		} catch (Throwable t) {}
 	}
 
-	/** 计算混音缓存文件路径（不触发混音） */
-	private String mixCachePath(Track t, String vocalPath) {
-		if (mixDir == null) return null;
-		File dir = new File(mixDir);
-		if (!dir.exists()) dir.mkdirs();
-		long instMod = new File(t.inst).lastModified();
-		long vocMod = (vocalPath != null) ? new File(vocalPath).lastModified() : 0L;
-		String key = "mix_" + Math.abs((t.title + t.inst).hashCode()) + "_" + instMod + "_" + vocMod + ".wav";
-		return new File(dir, key).getAbsolutePath();
+	private void stopAll() {
+		playGeneration++;
+		if (pcm != null) { pcm.stop(); pcm = null; }
+		if (player != null) {
+			try { if (player.isPlaying()) player.stop(); } catch (Throwable t) {}
+			try { player.release(); } catch (Throwable t) {}
+			player = null;
+		}
+		pcmReady = false;
 	}
 
-	/** 与 mixCachePath 相同的路径（收尾切 MediaPlayer 用） */
-	private String wavPathOf(Track t, String vocalPath) { return mixCachePath(t, vocalPath); }
+	/** Java→Haxe 状态：pos|dur|playing|rate|index|err */
+	private void writeState() {
+		long pos = 0, dur = 0;
+		boolean playing = false;
+		if (usePcm && pcm != null) {
+			pos = pcm.positionMs();
+			dur = pcm.durationMs();
+			playing = pcm.isPlaying();
+			if (!pcmReady && lastErr.length() == 0) lastErr = "mixing";
+			if (pcmReady && "mixing".equals(lastErr)) lastErr = "";
+		} else if (player != null) {
+			try { pos = player.getCurrentPosition(); dur = player.getDuration(); playing = player.isPlaying(); }
+			catch (Throwable t) {}
+		}
+		FreeplayBridge.setNativeState(pos + "|" + dur + "|" + (playing ? "1" : "0") + "|" + rate + "|" + curIndex + "|" + lastErr);
+	}
+
+	/** 媒体卡片：写内存桥快照（原生后端用 Java 真实进度，后台实时更新） */
+	private void writeMediaState() {
+		long pos = 0, dur = 0;
+		boolean playing = false;
+		if (usePcm && pcm != null) {
+			pos = pcm.positionMs();
+			dur = pcm.durationMs();
+			playing = pcm.isPlaying();
+		} else if (player != null) {
+			try { pos = player.getCurrentPosition(); dur = player.getDuration(); playing = player.isPlaying(); }
+			catch (Throwable t) {}
+		}
+		String title = "", mod = "";
+		if (curIndex >= 0 && curIndex < playlist.size()) {
+			Track t = playlist.get(curIndex);
+			title = t.title != null ? t.title : "";
+			mod = t.mod != null ? t.mod : "";
+		}
+		FreeplayBridge.updateCard(title, mod, dur, pos, playing, curIndex, playlist.size());
+	}
+
+	/** 从 ';' 分隔的人声候选中挑第一个存在的 */
+	private static String pickVocal(String field) {
+		return pickFirstExisting(field);
+	}
+
+	/** 从 ';' 分隔的候选路径里挑第一个存在的文件（图标候选串同款逻辑） */
+	private static String pickIcon(String field) {
+		return pickFirstExisting(field);
+	}
+
+	private static String pickFirstExisting(String field) {
+		if (field == null || field.length() == 0 || "-".equals(field)) return null;
+		String[] cands = field.split(";");
+		for (String c : cands) {
+			if (c != null && c.length() > 0 && new File(c).exists()) return c;
+		}
+		return null;
+	}
 
 	/** WAV 体积大（约 30MB/首），只保留最近 6 个混音缓存 */
 	private static void trimMixCache(File dir) {
@@ -419,169 +439,6 @@ public class FreeplayNativeAudioService extends Service {
 		} catch (Throwable t) {}
 	}
 
-	private MediaPlayer.OnErrorListener errListener = new MediaPlayer.OnErrorListener() {
-		@Override public boolean onError(MediaPlayer mp, int what, int extra) {
-			lastErr = "media_err:" + what + "/" + extra;
-			return true;
-		}
-	};
-
-	private void skip(int delta) {
-		if (playlist.isEmpty()) return;
-		int next = (curIndex + delta) % playlist.size();
-		if (next < 0) next += playlist.size();
-		startPlayback(next, 0, rate);
-	}
-
-	private void toggle() {
-		boolean playing = isPlayingNow();
-		if (playing) pause(); else resume();
-	}
-	/** 流式是否活跃（含 AudioTrack 尚未创建的启动窗口） */
-	private boolean isStreamActive() { return streaming || streamTrack != null; }
-
-	private boolean isPlayingNow() {
-		if (isStreamActive()) return streamPausedAt == 0;
-		if (player != null) { try { return player.isPlaying(); } catch (Throwable t) {} }
-		return false;
-	}
-	private void pause() {
-		if (isStreamActive()) {
-			if (streamPausedAt == 0) streamPausedAt = System.currentTimeMillis();
-			AudioTrack at = streamTrack;
-			if (at != null) { try { at.pause(); } catch (Throwable t) {} }
-			return;
-		}
-		if (player != null) { try { if (player.isPlaying()) player.pause(); } catch (Throwable t) {} }
-	}
-	private void resume() {
-		if (isStreamActive()) {
-			streamPausedAt = 0;
-			AudioTrack at = streamTrack;
-			if (at != null) { try { at.play(); } catch (Throwable t) {} }
-			return;
-		}
-		if (player != null) { try { if (!player.isPlaying()) player.start(); } catch (Throwable t) {} }
-	}
-	private void seekTo(long ms) {
-		if (isStreamActive()) {
-			// 流式这一遍无法随机跳转：记下目标位置，停掉 AudioTrack 声音，
-			// 但让后台继续把 WAV 混完；混完收尾时检测 pendingSeekMs 用 MediaPlayer 从该处播。
-			pendingSeekMs = Math.max(0, ms);
-			streamPausedAt = 0;      // 解除暂停闸门
-			streamPlayStopped = true; // 不再喂 AudioTrack，混音全速跑完
-			AudioTrack at = streamTrack;
-			if (at != null) { try { at.pause(); } catch (Throwable t) {} }
-			return;
-		}
-		if (player != null) {
-			try { long d = player.getDuration(); player.seekTo((int) Math.max(0, Math.min(ms, d > 0 ? d - 1 : ms))); }
-			catch (Throwable t) {}
-		}
-	}
-	private void setRateAll(float r) {
-		rate = r > 0 ? r : 1.0f;
-		if (isStreamActive()) {
-			AudioTrack at = streamTrack;
-			if (at != null) { try { at.setPlaybackRate((int) (streamSampleRate * rate)); } catch (Throwable t) {} }
-			return;
-		}
-		if (player != null) setRate(player, rate);
-	}
-	private void setRate(MediaPlayer mp, float r) {
-		try {
-			if (android.os.Build.VERSION.SDK_INT >= 23) {
-				android.media.PlaybackParams pp = mp.getPlaybackParams();
-				pp.setSpeed(r); pp.setPitch(r);
-				mp.setPlaybackParams(pp);
-			}
-		} catch (Throwable t) {}
-	}
-
-	private void stopAll() {
-		playGeneration++;
-		streamCancel.set(true); // 取消进行中的流式混音
-		AudioTrack at = streamTrack;
-		if (at != null) {
-			try { at.stop(); } catch (Throwable t) {}
-			try { at.release(); } catch (Throwable t) {}
-			streamTrack = null;
-		}
-		streaming = false;
-		streamPausedAt = 0;
-		if (player != null) {
-			try { if (player.isPlaying()) player.stop(); } catch (Throwable t) {}
-			try { player.release(); } catch (Throwable t) {}
-			player = null;
-		}
-	}
-
-	/** Java→Haxe 状态：pos|dur|playing|rate|index|err */
-	private void writeState() {
-		long pos = 0, dur = 0;
-		boolean playing = false;
-		if (pendingSeekMs >= 0) {
-			// seek 跳转中：显示目标位置，等混完切 MediaPlayer
-			pos = pendingSeekMs;
-			dur = streamDurMs;
-			playing = false;
-		} else if (streamTrack != null) {
-			pos = positionMsBase + streamPosUs / 1000L;
-			dur = streamDurMs;
-			playing = (streamPausedAt == 0);
-		} else if (player != null) {
-			try { pos = player.getCurrentPosition(); dur = player.getDuration(); playing = player.isPlaying(); }
-			catch (Throwable t) {}
-		}
-		writeLine(statePath, pos + "|" + dur + "|" + (playing ? "1" : "0") + "|" + rate + "|" + curIndex + "|" + lastErr);
-	}
-
-	/** 媒体卡片：title|mod|dur|pos|playing|index|total */
-	private void writeMediaState() {
-		if (mediaStatePath == null) return;
-		long pos = 0, dur = 0;
-		boolean playing = false;
-		if (pendingSeekMs >= 0) {
-			pos = pendingSeekMs;
-			dur = streamDurMs;
-			playing = false;
-		} else if (streamTrack != null) {
-			pos = positionMsBase + streamPosUs / 1000L;
-			dur = streamDurMs;
-			playing = (streamPausedAt == 0);
-		} else if (player != null) {
-			try { pos = player.getCurrentPosition(); dur = player.getDuration(); playing = player.isPlaying(); }
-			catch (Throwable t) {}
-		}
-		String title = "", mod = "";
-		if (curIndex >= 0 && curIndex < playlist.size()) {
-			Track t = playlist.get(curIndex);
-			title = t.title != null ? t.title : "";
-			mod = t.mod != null ? t.mod : "";
-		}
-		writeLine(mediaStatePath, title + "|" + mod + "|" + dur + "|" + pos + "|"
-			+ (playing ? "1" : "0") + "|" + curIndex + "|" + playlist.size());
-	}
-
-	/** 从 ';' 分隔的人声候选中挑第一个存在的 */
-	private static String pickVocal(String field) {
-		if (field == null || field.length() == 0 || "-".equals(field)) return null;
-		String[] cands = field.split(";");
-		for (String c : cands) {
-			if (c != null && c.length() > 0 && new File(c).exists()) return c;
-		}
-		return null;
-	}
-
-	private static void writeLine(String path, String content) {
-		if (path == null) return;
-		try { FileWriter fw = new FileWriter(path, false); try { fw.write(content); } finally { fw.close(); } }
-		catch (Throwable t) {}
-	}
-	private static String readLine(String path) {
-		try { BufferedReader r = new BufferedReader(new FileReader(path)); try { return r.readLine(); } finally { r.close(); } }
-		catch (Throwable t) { return null; }
-	}
 	private static long parseLong(String s) { try { return Long.parseLong(s.trim()); } catch (Throwable t) { return 0; } }
 	private static float parseFloat(String s) { try { return Float.parseFloat(s.trim()); } catch (Throwable t) { return 1.0f; } }
 	private static int parseInt(String s) { try { return Integer.parseInt(s.trim()); } catch (Throwable t) { return 0; } }
@@ -589,6 +446,11 @@ public class FreeplayNativeAudioService extends Service {
 	@Override public void onDestroy() {
 		if (tickTask != null) { handler.removeCallbacks(tickTask); tickTask = null; }
 		stopAll();
+		try {
+			if (audioManager != null && afListener != null)
+				audioManager.abandonAudioFocus(afListener);
+		} catch (Throwable t) {}
+		try { if (noisyReceiver != null) unregisterReceiver(noisyReceiver); } catch (Throwable t) {}
 		super.onDestroy();
 	}
 	@Override public IBinder onBind(Intent intent) { return null; }

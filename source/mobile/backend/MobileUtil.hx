@@ -539,4 +539,116 @@ class MobileUtil
 		catch (e:Dynamic) { trace('[MobileUtil] stopNativeAudio failed: ' + Std.string(e)); }
 		#end
 	}
+
+	// ---- Freeplay 进程内内存桥（取代所有 freeplay_*.txt 文件通信）----
+
+	public static function pushFreeplayCardState(title:String, mod:String, durationMs:Float,
+		positionMs:Float, playing:Bool, index:Int, total:Int):Void
+	{
+		#if android
+		try
+		{
+			JNICache.createStaticMethod('com/kathyengine/mobile/MobileBridge', 'pushFreeplayCardState',
+				'(Ljava/lang/String;Ljava/lang/String;JJZII)V')(
+				title, mod, Math.round(durationMs), Math.round(positionMs), playing, index, total);
+		}
+		catch (e:Dynamic) {}
+		#end
+	}
+
+	public static function pollFreeplayMediaCommand():String
+	{
+		#if android
+		try
+		{
+			return JNICache.createStaticMethod('com/kathyengine/mobile/MobileBridge', 'pollFreeplayMediaCommand',
+				'()Ljava/lang/String;')();
+		}
+		catch (e:Dynamic) { return null; }
+		#else
+		return null;
+		#end
+	}
+
+	public static function setFreeplayIconPath(absPath:String):Void
+	{
+		#if android
+		try
+		{
+			JNICache.createStaticMethod('com/kathyengine/mobile/MobileBridge', 'setFreeplayIconPath',
+				'(Ljava/lang/String;)V')(absPath);
+		}
+		catch (e:Dynamic) {}
+		#end
+	}
+
+	public static function clearFreeplayIcon():Void
+	{
+		#if android
+		try { JNICache.createStaticMethod('com/kathyengine/mobile/MobileBridge', 'clearFreeplayIcon', '()V')(); }
+		catch (e:Dynamic) {}
+		#end
+	}
+
+	public static function setFreeplayNativeList(joined:String, startIndex:Int):Void
+	{
+		#if android
+		try
+		{
+			JNICache.createStaticMethod('com/kathyengine/mobile/MobileBridge', 'setFreeplayNativeList',
+				'(Ljava/lang/String;I)V')(joined, startIndex);
+		}
+		catch (e:Dynamic) {}
+		#end
+	}
+
+	public static function postFreeplayNativeCommand(cmd:String):Void
+	{
+		#if android
+		try
+		{
+			JNICache.createStaticMethod('com/kathyengine/mobile/MobileBridge', 'postFreeplayNativeCommand',
+				'(Ljava/lang/String;)V')(cmd);
+		}
+		catch (e:Dynamic) {}
+		#end
+	}
+
+	public static function getFreeplayNativeState():String
+	{
+		#if android
+		try
+		{
+			return JNICache.createStaticMethod('com/kathyengine/mobile/MobileBridge', 'getFreeplayNativeState',
+				'()Ljava/lang/String;')();
+		}
+		catch (e:Dynamic) { return null; }
+		#else
+		return null;
+		#end
+	}
+
+	public static function setFreeplayNativeActive(v:Bool):Void
+	{
+		#if android
+		try
+		{
+			JNICache.createStaticMethod('com/kathyengine/mobile/MobileBridge', 'setFreeplayNativeActive',
+				'(Z)V')(v);
+		}
+		catch (e:Dynamic) {}
+		#end
+	}
+
+	public static function setFreeplayMixDir(dir:String):Void
+	{
+		#if android
+		try
+		{
+			JNICache.createStaticMethod('com/kathyengine/mobile/MobileBridge', 'setFreeplayMixDir',
+				'(Ljava/lang/String;)V')(dir);
+		}
+		catch (e:Dynamic) {}
+		#end
+	}
 }

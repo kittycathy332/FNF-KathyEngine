@@ -241,14 +241,16 @@ public class MobileBridge {
 	// Freeplay 试听媒体卡片
 	// ------------------------------------------------------------------
 
-	/** 启动媒体卡片服务：传状态文件与控制文件路径 */
-	public static void startFreeplayMediaService(String statePath, String controlPath) {
+	/**
+	 * 启动媒体卡片服务。参数保留是为了兼容既有 JNI 签名（路径已被忽略）——
+	 * 状态/控制现在走进程内 FreeplayBridge 内存桥，不再落盘。
+	 */
+	public static void startFreeplayMediaService(String statePathIgnored, String controlPathIgnored) {
 		Context c = ctx();
 		if (c == null) return;
 		try {
+			FreeplayBridge.setMediaActive(true);
 			Intent i = new Intent(c, FreeplayMediaService.class);
-			i.putExtra(FreeplayMediaService.EXTRA_STATE_PATH, statePath);
-			i.putExtra(FreeplayMediaService.EXTRA_CONTROL_PATH, controlPath);
 			if (android.os.Build.VERSION.SDK_INT >= 26)
 				c.startForegroundService(i);
 			else
@@ -263,11 +265,53 @@ public class MobileBridge {
 		Context c = ctx();
 		if (c == null) return;
 		try {
+			FreeplayBridge.setMediaActive(false);
 			c.stopService(new Intent(c, FreeplayMediaService.class));
 		} catch (Throwable t) {
 			t.printStackTrace();
 		}
 	}
+
+	// ---- Freeplay 进程内内存桥 JNI 接口（取代所有 freeplay_*.txt 文件）----
+
+	/** 推送媒体卡片状态（title|mod|durationMs|positionMs|playing|index|total） */
+	public static void pushFreeplayCardState(String title, String mod, long durationMs,
+											 long positionMs, boolean playing, int index, int total) {
+		FreeplayBridge.updateCard(title, mod, durationMs, positionMs, playing, index, total);
+	}
+
+	/** Haxe 拉取一条卡片按钮命令（next/prev/toggle/play/pause/seek|ms），无命令返回 null */
+	public static String pollFreeplayMediaCommand() {
+		return FreeplayBridge.pollMediaCommand();
+	}
+
+	/**
+	 * 推送封面图标源路径。同进程内 Java 可直接解码 Haxe 能读的任何路径（含 mods），
+	 * 无需复制文件、不落盘。MediaService 侧按路径变化重解码并缓存 Bitmap。
+	 */
+	public static void setFreeplayIconPath(String absPath) {
+		FreeplayBridge.setCardIconPath(absPath);
+	}
+
+	public static void clearFreeplayIcon() { FreeplayBridge.clearCardIcon(); }
+
+	/** 推送原生引擎播放列表（每首 title|mod|inst|vocal 一行）与起始索引 */
+	public static void setFreeplayNativeList(String joined, int startIndex) {
+		if (joined == null) { FreeplayBridge.setNativePlaylist(new String[0], startIndex); return; }
+		FreeplayBridge.setNativePlaylist(joined.split("\n", -1), startIndex);
+	}
+
+	/** 向原生引擎发一条控制命令 */
+	public static void postFreeplayNativeCommand(String cmd) { FreeplayBridge.postNativeCommand(cmd); }
+
+	/** Haxe 读原生引擎状态（pos|dur|playing|rate|index|err） */
+	public static String getFreeplayNativeState() { return FreeplayBridge.getNativeState(); }
+
+	/** 设置原生后端激活标志 */
+	public static void setFreeplayNativeActive(boolean v) { FreeplayBridge.setNativeActive(v); }
+
+	/** 设置混音 WAV 缓存目录（唯一必须落盘的数据，Haxe start 时推一次） */
+	public static void setFreeplayMixDir(String dir) { FreeplayBridge.setMixDir(dir); }
 
 	// ------------------------------------------------------------------
 	// 后台伴奏播放（阶段1：切后台时 Java MediaPlayer 接管 Inst 单轨）
@@ -302,15 +346,17 @@ public class MobileBridge {
 	// Freeplay 原生音频后端（完整版：全程 Java MediaPlayer）
 	// ------------------------------------------------------------------
 
-	/** 启动原生音频引擎，传控制/状态/切歌三个文件路径 */
-	public static void startNativeAudio(String ctrlPath, String statePath, String listPath) {
+	/**
+	 * 启动原生音频引擎。路径参数保留只为兼容既有 JNI 签名，已被忽略——
+	 * 控制/状态/列表现在走进程内 FreeplayBridge 内存桥。
+	 */
+	public static void startNativeAudio(String ctrlIgnored, String stateIgnored, String listIgnored) {
 		Context c = ctx();
 		if (c == null) return;
 		try {
+			FreeplayBridge.setNativeActive(true);
+			FreeplayBridge.clearNativeCommands();
 			Intent i = new Intent(c, FreeplayNativeAudioService.class);
-			i.putExtra(FreeplayNativeAudioService.EXTRA_CTRL_PATH, ctrlPath);
-			i.putExtra(FreeplayNativeAudioService.EXTRA_STATE_PATH, statePath);
-			i.putExtra(FreeplayNativeAudioService.EXTRA_LIST_PATH, listPath);
 			c.startService(i);
 		} catch (Throwable t) { t.printStackTrace(); }
 	}
@@ -319,8 +365,10 @@ public class MobileBridge {
 	public static void stopNativeAudio() {
 		Context c = ctx();
 		if (c == null) return;
-		try { c.stopService(new Intent(c, FreeplayNativeAudioService.class)); }
-		catch (Throwable t) { t.printStackTrace(); }
+		try {
+			FreeplayBridge.setNativeActive(false);
+			c.stopService(new Intent(c, FreeplayNativeAudioService.class));
+		} catch (Throwable t) { t.printStackTrace(); }
 	}
 
 	/** 常亮屏幕 */

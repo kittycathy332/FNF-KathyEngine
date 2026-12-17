@@ -2840,15 +2840,18 @@ class FreeplayState extends MusicBeatState
 	/** 原生试听后端启用时：把整个播放列表交给 Java 引擎，Haxe 不加载声音 */
 	function startNativePreview(audioModDir:String):Void
 	{
-		// 构建当前筛选列表：每首的曲名/模组/Inst路径/人声路径
-		var list:Array<{title:String, mod:String, inst:String, vocal:String}> = [];
+		// 构建当前筛选列表：每首的曲名/模组/Inst路径/人声路径/封面图标候选。
+		// 图标用 iconCandidates 纯字符串拼接（零 fileExists、不卡主线程），推多个候选路径用 ';'
+		// 分隔，Java 端遍历挑存在的那个。这样后台切歌 Java 自己就能换封面，不依赖 Haxe tick。
+		var list:Array<{title:String, mod:String, inst:String, vocal:String, icon:String}> = [];
 		for (m in songs)
 		{
 			if (m == null) continue;
 			var modDir:String = (m.folder != null && m.folder.length > 0) ? m.folder : '';
 			if (modDir.length == 0) modDir = audioModDir;
 			var paths = nativeTrackPaths(m.songName, modDir);
-			list.push({title: m.songName, mod: m.folder, inst: paths.inst, vocal: paths.vocal});
+			var icons:String = backend.FreeplayMediaController.iconCandidates(m.songCharacter, modDir);
+			list.push({title: m.songName, mod: m.folder, inst: paths.inst, vocal: paths.vocal, icon: icons});
 		}
 
 		backend.NativePreviewController.start(list, curSelected);
@@ -2866,15 +2869,32 @@ class FreeplayState extends MusicBeatState
 	 * 非 Android 平台控制器是空实现，无副作用。
 	 */
 	var _mediaWasPlaying:Bool = false;
+	#if android
+	static var _iconForIndex:Int = -1;
+	#end
 
 	function updateMediaCard(elapsed:Float):Void
 	{
 		var sessionActive:Bool = player.playingMusic;
 		#if android
+		// 原生后端：封面路径完全由 Java 引擎在切歌时从列表候选挑取并写入，
+		// Haxe 不能再碰（后台 curSelected 是旧的，会覆盖成错误封面）。
 		if (nativePreviewActive)
 		{
 			updateNativePreviewCard(elapsed, sessionActive);
 			return;
+		}
+		// 普通 Haxe 试听：封面由前台按选中曲目解析推送
+		if (sessionActive && curSelected != _iconForIndex && curSelected >= 0 && curSelected < songs.length)
+		{
+			// 只有成功写入图标路径才记为已更新；失败则下一帧重试，避免图标永久缺失
+			if (backend.FreeplayMediaController.updateIcon(songs[curSelected].songCharacter, songs[curSelected].folder))
+				_iconForIndex = curSelected;
+		}
+		if (!sessionActive && _iconForIndex != -1)
+		{
+			_iconForIndex = -1;
+			backend.FreeplayMediaController.clearIcon();
 		}
 		#end
 
@@ -2910,6 +2930,22 @@ class FreeplayState extends MusicBeatState
 			stopPreviewForMediaNav();
 			changeSelection((cmd == 'next') ? 1 : -1);
 			mediaAutoPlay = true;
+		}
+		else if (cmd.startsWith('seek|'))
+		{
+			// 通知栏/车机/耳机拖动的进度跳转（普通 Haxe 试听路径）
+			var target:Float = Std.parseFloat(cmd.substr(5));
+			if (Math.isNaN(target)) target = 0;
+			if (FlxG.sound.music != null)
+			{
+				var len:Float = FlxG.sound.music.length;
+				if (len > 0) target = FlxMath.bound(target, 0, len);
+				FlxG.sound.music.time = target;
+				if (vocals != null && vocals.length > target) vocals.time = target;
+				if (opponentVocals != null && opponentVocals.length > target) opponentVocals.time = target;
+				player.curTime = target;
+				lastBeatHit = -1; // 重置 beat 检测，避免跳进后 BPM 提示错乱
+			}
 		}
 	}
 

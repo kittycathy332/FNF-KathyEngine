@@ -1,26 +1,16 @@
 package backend;
 
-#if android
-import sys.io.File;
-import sys.FileSystem;
-#end
-
 /**
  * Freeplay 原生试听后端控制器（仅 Android + 设置 nativePreviewAudio 开启时生效）。
  *
- * 音频全程由 Java MediaPlayer 播放，且后台完全自治：
- * - 启动时把整个播放列表(曲名/模组/Inst路径/人声路径)一次性写入列表文件；
- * - Java 引擎自己维护当前索引、切歌、写进度与索引；
- * - 媒体卡片按钮由 Java 直接响应，不经过 Haxe；
- * - Haxe 只在前台读进度/索引驱动 UI，回前台时同步选中项。
+ * 与游戏同进程，所有控制/状态/列表都走 MobileUtil → Java FreeplayBridge 内存桥，
+ * 不落盘。Java 引擎自己维护当前索引、切歌、写进度；媒体卡片按钮由 Java 直接响应；
+ * Haxe 只在前台读状态驱动 UI，回前台时同步选中项。
+ * 唯一落盘的是混音 WAV 缓存（太大不能放内存），其目录在 start 时推给 Java。
  */
 class NativePreviewController
 {
 	#if android
-	static var root:String = '';
-	static var ctrlPath:String = '';
-	static var statePath:String = '';
-	static var listPath:String = '';
 	static var active:Bool = false;
 	static var lastSyncIndex:Int = -1;
 	#end
@@ -34,29 +24,29 @@ class NativePreviewController
 		#end
 	}
 
-	/** 启动引擎并写播放列表。list: 每项 {title, mod, inst, vocal} */
-	public static function start(list:Array<{title:String, mod:String, inst:String, vocal:String}>, startIndex:Int):Void
+	/** 启动引擎并推播放列表。list: 每项 {title, mod, inst, vocal, icon}（icon 为候选路径串） */
+	public static function start(list:Array<{title:String, mod:String, inst:String, vocal:String, icon:String}>, startIndex:Int):Void
 	{
 		#if android
 		if (!isEnabled()) return;
 		try
 		{
-			root = PredecodeCache.getCacheRoot();
-			ctrlPath = root + 'freeplay_native_ctrl.txt';
-			statePath = root + 'freeplay_native_state.txt';
-			listPath = root + 'freeplay_native_list.txt';
+			// 混音 WAV 缓存目录（唯一落盘数据）推给 Java，必须早于 startNativeAudio
+			var root:String = PredecodeCache.getCacheRoot();
+			mobile.backend.MobileUtil.setFreeplayMixDir(root + 'native_mix');
 
-			// 写播放列表：每行 title|mod|inst|vocal
+			// 播放列表：每行 title|mod|inst|vocal|icon候选串。icon 由 Haxe 零探测拼好，
+			// Java 端遍历候选挑存在的那个 —— 后台切歌时 Java 自己就能换封面，不依赖 Haxe 前台。
 			var lines:Array<String> = [];
 			for (item in list)
-				lines.push(sanitize(item.title) + '|' + sanitize(item.mod) + '|' + sanitize(item.inst) + '|' + sanitize(item.vocal));
-			File.saveContent(listPath, lines.join('\n'));
+				lines.push(sanitize(item.title) + '|' + sanitize(item.mod) + '|' + sanitize(item.inst)
+					+ '|' + sanitize(item.vocal) + '|' + sanitize(item.icon));
+			mobile.backend.MobileUtil.setFreeplayNativeList(lines.join('\n'), startIndex);
 
-			File.saveContent(ctrlPath, 'stop');
-			File.saveContent(statePath, '0|0|0|1|' + startIndex + '|');
-			// 标志文件：媒体卡片服务据此把进度/按钮改为读原生引擎
-			File.saveContent(root + 'freeplay_native_active.txt', '1');
-			mobile.backend.MobileUtil.startNativeAudio(ctrlPath, statePath, listPath);
+			mobile.backend.MobileUtil.setFreeplayNativeActive(true);
+			// 路径参数仅为兼容 JNI 签名，Java 侧已忽略
+			mobile.backend.MobileUtil.startNativeAudio('', '', '');
+			mobile.backend.MobileUtil.postFreeplayNativeCommand('stop');
 			active = true;
 			lastSyncIndex = startIndex;
 		}
@@ -70,9 +60,9 @@ class NativePreviewController
 		if (!active) return;
 		try
 		{
-			writeCtrl('stop');
+			mobile.backend.MobileUtil.postFreeplayNativeCommand('stop');
 			mobile.backend.MobileUtil.stopNativeAudio();
-			if (root.length > 0) File.saveContent(root + 'freeplay_native_active.txt', '0');
+			mobile.backend.MobileUtil.setFreeplayNativeActive(false);
 		}
 		catch (e:Dynamic) { trace('[NativePreview] stop failed: ' + e); }
 		active = false;
@@ -97,11 +87,12 @@ class NativePreviewController
 	public static function readState():Null<{pos:Float, dur:Float, playing:Bool, rate:Float, index:Int, err:String}>
 	{
 		#if android
-		if (!active || statePath.length == 0) return null;
+		if (!active) return null;
 		try
 		{
-			if (!FileSystem.exists(statePath)) return null;
-			var line:String = StringTools.trim(File.getContent(statePath));
+			var line:String = mobile.backend.MobileUtil.getFreeplayNativeState();
+			if (line == null) return null;
+			line = StringTools.trim(line);
 			var p:Array<String> = line.split('|');
 			if (p.length < 5) return null;
 			var idx:Int = 0;
@@ -142,8 +133,7 @@ class NativePreviewController
 	#if android
 	static function writeCtrl(cmd:String):Void
 	{
-		if (ctrlPath.length == 0) return;
-		try File.saveContent(ctrlPath, cmd) catch (e:Dynamic) {}
+		mobile.backend.MobileUtil.postFreeplayNativeCommand(cmd);
 	}
 
 	static function sanitize(s:String):String
