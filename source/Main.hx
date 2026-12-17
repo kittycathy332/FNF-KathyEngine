@@ -314,6 +314,18 @@ class Main extends Sprite
 		backend.Native.fixScaling();
 		#end
 
+		#if (cpp && windows && !mobile)
+		// 尽早把原生标题栏切成深色，避免启动时闪出浅色标题栏
+		applyDarkTitleBar();
+		// 窗口尚未真正显示/合成时 DWM 属性可能被忽略，首次真正绘制后再应用一次
+		if (Lib.application.window != null)
+		{
+			Lib.application.window.onRender.add(function(_) {
+				applyDarkTitleBar();
+			}, true);
+		}
+		#end
+
 		#if VIDEOS_ALLOWED
 		hxvlc.util.Handle.init(#if (hxvlc >= "1.8.0") ['--no-lua'] #end);
 		#end
@@ -808,6 +820,8 @@ class Main extends Sprite
 		haxe.Timer.delay(function()
 		{
 			backend.Native.setCloseCallback();
+			// 窗口可能晚于 Main 构造才真正可见，这里再确认一次深色标题栏
+			applyDarkTitleBar();
 			// 启动关闭检查定时器
 			startCloseCheckTimer();
 		}, 100); // 延迟 100ms，更快启用关闭拦截
@@ -971,6 +985,11 @@ class Main extends Sprite
 	// 应用回到前台时调用
 	private function onAppActivate(e:Event):Void
 	{
+		#if (cpp && windows && !mobile)
+		// 部分系统上 DWM 要等一次激活状态变化才真正重绘标题栏，回前台时再确认一次
+		applyDarkTitleBar();
+		#end
+
 		if (!isInBackground)
 			return;
 		isInBackground = false;
@@ -1004,6 +1023,15 @@ class Main extends Sprite
 	}
 
 	#if (cpp && windows && !mobile)
+	/**
+	 * 把 Windows 原生标题栏切换为深色：
+	 * Win10 1809+ 使用 DWM 深色模式；Win11 额外套用引擎界面的配色。
+	 */
+	private static function applyDarkTitleBar():Void
+	{
+		backend.Native.setDarkTitleBar(true, 0x202028, 0xF1F1F5, 0x30303A);
+	}
+
 	/**
 	 * 检测管理员权限并更新窗口标题
 	 */

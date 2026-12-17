@@ -28,9 +28,10 @@ import flixel.util.FlxColor;
 #define attributeDarkMode 20
 #define attributeDarkModeFallback 19
 
-#define attributeCaptionColor 34
-#define attributeTextColor 35
-#define attributeBorderColor 36
+// DWMWINDOWATTRIBUTE：34=边框、35=标题栏、36=标题文字（注意顺序，别搞反）
+#define attributeBorderColor 34
+#define attributeCaptionColor 35
+#define attributeTextColor 36
 
 struct HandleData {
 	DWORD pid = 0;
@@ -124,6 +125,58 @@ void getHandle() {
 		EnumWindows(findByPID, (LPARAM)&data);
 		curHandle = data.handle;
 	}
+}
+
+// 切换原生标题栏深色模式（Windows 10 1809+）。
+// captionColor / textColor / borderColor 为 0xRRGGBB，传 -1 表示保持系统默认；
+// 自定义配色只有 Windows 11 支持，旧系统上调用失败会自动忽略。
+bool cpp_setDarkTitleBar(bool enabled, int captionColor, int textColor, int borderColor) {
+	if (curHandle == (HWND)0 || !IsWindow(curHandle)) {
+		curHandle = (HWND)0;
+		getHandle();
+	}
+	if (curHandle == (HWND)0) return false;
+
+	BOOL dark = enabled ? TRUE : FALSE;
+	HRESULT hr = DwmSetWindowAttribute(curHandle, attributeDarkMode, &dark, sizeof(dark));
+	if (FAILED(hr)) {
+		// Windows 10 1809/1903/1909 的深色模式属性号是 19
+		hr = DwmSetWindowAttribute(curHandle, attributeDarkModeFallback, &dark, sizeof(dark));
+	}
+
+	// DWM 使用 COLORREF（0x00BBGGRR），这里从 0xRRGGBB 转换。
+	if (enabled && captionColor >= 0) {
+		COLORREF color = RGB((captionColor >> 16) & 0xFF, (captionColor >> 8) & 0xFF, captionColor & 0xFF);
+		DwmSetWindowAttribute(curHandle, attributeCaptionColor, &color, sizeof(color));
+	}
+	if (enabled && textColor >= 0) {
+		COLORREF color = RGB((textColor >> 16) & 0xFF, (textColor >> 8) & 0xFF, textColor & 0xFF);
+		DwmSetWindowAttribute(curHandle, attributeTextColor, &color, sizeof(color));
+	}
+	if (enabled && borderColor >= 0) {
+		COLORREF color = RGB((borderColor >> 16) & 0xFF, (borderColor >> 8) & 0xFF, borderColor & 0xFF);
+		DwmSetWindowAttribute(curHandle, attributeBorderColor, &color, sizeof(color));
+	}
+	if (!enabled) {
+		// 关闭深色模式时把 Windows 11 的自定义配色恢复为系统默认
+		COLORREF colorDefault = 0xFFFFFFFF; // DWMWA_COLOR_DEFAULT
+		DwmSetWindowAttribute(curHandle, attributeCaptionColor, &colorDefault, sizeof(colorDefault));
+		DwmSetWindowAttribute(curHandle, attributeTextColor, &colorDefault, sizeof(colorDefault));
+		DwmSetWindowAttribute(curHandle, attributeBorderColor, &colorDefault, sizeof(colorDefault));
+	}
+
+	// DWM 不会因为属性变化主动重绘标题栏：在窗口已经显示/激活的情况下，
+	// 往往要等一次“切后台再回来”才刷新。这里模拟一次非客户区激活状态变化，
+	// 让标题栏立刻按新属性重画（顺序按当前是否前台决定，避免最后停在错误状态）。
+	if (GetForegroundWindow() == curHandle) {
+		SendMessageW(curHandle, WM_NCACTIVATE, FALSE, 0);
+		SendMessageW(curHandle, WM_NCACTIVATE, TRUE, 0);
+	} else {
+		SendMessageW(curHandle, WM_NCACTIVATE, TRUE, 0);
+		SendMessageW(curHandle, WM_NCACTIVATE, FALSE, 0);
+	}
+
+	return SUCCEEDED(hr);
 }
 
 void initCloseCallback() {
@@ -573,6 +626,25 @@ class Native
 		untyped __cpp__('
 			setWindowAlpha({0});
 		', alpha);
+		#end
+	}
+
+	/**
+	 * 切换 Windows 原生标题栏的深色模式（仅 Windows，Windows 10 1809+ 生效）。
+	 * @param enabled true = 深色标题栏
+	 * @param captionColor 标题栏背景色（0xRRGGBB），-1 = 系统默认；仅 Windows 11 支持
+	 * @param textColor 标题文字颜色（0xRRGGBB），-1 = 系统默认；仅 Windows 11 支持
+	 * @param borderColor 窗口边框颜色（0xRRGGBB），-1 = 系统默认；仅 Windows 11 支持
+	 * @return 是否成功应用深色模式
+	 */
+	public static function setDarkTitleBar(enabled:Bool = true, ?captionColor:Int = -1, ?textColor:Int = -1, ?borderColor:Int = -1):Bool
+	{
+		#if (cpp && windows)
+		var result:Bool = false;
+		untyped __cpp__('result = cpp_setDarkTitleBar({0}, {1}, {2}, {3})', enabled, captionColor, textColor, borderColor);
+		return result;
+		#else
+		return false;
 		#end
 	}
 
