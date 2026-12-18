@@ -25,11 +25,14 @@ class GameOverSubstate extends MusicBeatSubstate
 	public static var deathDelay:Float = 0;
 
 	public static var instance:GameOverSubstate;
+	// 复用了 PlayState 的 boyfriend 时，本子界面销毁不能再销毁一次同一个对象。
+	var reusedPlayStateBoyfriend:Bool = false;
 	public function new(?playStateBoyfriend:Character = null)
 	{
 		if(playStateBoyfriend != null && playStateBoyfriend.curCharacter == characterName) //Avoids spawning a second boyfriend cuz animate atlas is laggy
 		{
 			this.boyfriend = playStateBoyfriend;
+			reusedPlayStateBoyfriend = true;
 		}
 		super();
 	}
@@ -249,6 +252,8 @@ class GameOverSubstate extends MusicBeatSubstate
 			{
 				FlxG.camera.fade(FlxColor.BLACK, 2, false, function()
 				{
+					// 重玩同一首：保留 GPU 纹理与音频缓存，避免清缓存后新状态拿到失效图集帧。
+					PlayState.softCacheOnNextDestroy = true;
 					MusicBeatState.resetState();
 				});
 			});
@@ -259,6 +264,13 @@ class GameOverSubstate extends MusicBeatSubstate
 	override function destroy()
 	{
 		instance = null;
+		// 复用的 BF 归 PlayState 所有：从本子界面摘掉，避免 super.destroy() 二次销毁
+		// 同一个 Character（跨状态双重销毁会留下悬空的 atlas/frames 引用）。
+		if (reusedPlayStateBoyfriend && boyfriend != null)
+		{
+			remove(boyfriend);
+			boyfriend = null;
+		}
 		super.destroy();
 	}
 }

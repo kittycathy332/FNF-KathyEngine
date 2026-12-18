@@ -493,6 +493,8 @@ class PauseSubState extends MusicBeatSubstate
 							return;
 						}
 						PlayState.storyDifficulty = curSelected;
+						// 切难度后仍是同一首歌的重开，走软清理。
+						PlayState.softCacheOnNextDestroy = true;
 						MusicBeatState.resetState();
 						FlxG.sound.music.volume = 0;
 						PlayState.changedDifficulty = true;
@@ -640,6 +642,9 @@ class PauseSubState extends MusicBeatSubstate
 		FlxG.sound.music.volume = 0;
 		PlayState.instance.vocals.volume = 0;
 		PlayState.instance.opponentVocals.volume = 0;
+
+		// 重开同一首：走软清理，保留纹理/音频缓存供新状态立即命中。
+		PlayState.softCacheOnNextDestroy = true;
 
 		if(noTrans)
 		{

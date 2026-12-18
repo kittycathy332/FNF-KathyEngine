@@ -557,6 +557,9 @@ class PlayState extends MusicBeatState
 
 	// 分帧延迟初始化：将非关键操作分散到后续帧，避免 create() 中主线程长时间阻塞
 	private var _deferredInitStep:Int = -1; // -1=未开始, 0+=进行中
+	// 原地重玩（GameOver/Pause resetState）时跳过第 2 帧的资源硬清理：
+	// 那次 clearUnusedMemory 会销毁「上一局保留、本局尚未重新登记」的贴图，是概率性缺图的来源。
+	private var _skipDeferredGcOnStart:Bool = false;
 
 	public var camFollow:FlxObject;
 	private static var prevCamFollow:FlxObject;
@@ -802,6 +805,9 @@ class PlayState extends MusicBeatState
 	// generateSong 每次进歌都要遍历全部 84 个模组探测音频是否存在，跨曲切换时是固定开销，会话内缓存可消除。
 	public static var _songAudioModCache:Map<String, String> = null;
 	public static var nextReloadAll:Bool = false;
+	// 重玩（GameOver 重试 / Pause 重开 / 切难度）标记：本次 destroy 走软清理，
+	// 保留 GPU 纹理与已解码音频供新状态立即命中；create() 开头复位，避免泄漏到正常退出路径。
+	public static var softCacheOnNextDestroy:Bool = false;
 
 	public var luaTouchPad:TouchPad;
 
@@ -1044,6 +1050,10 @@ class PlayState extends MusicBeatState
 			LanguageBasic.reloadPhrases();
 		}
 		nextReloadAll = false;
+		// 这个标记由重玩入口在 resetState 前置位，旧状态 destroy() 已消费但故意不清除：
+		// 新建的 PlayState 在这里读取它，决定是否跳过第 2 帧的 clearUnusedMemory。
+		_skipDeferredGcOnStart = softCacheOnNextDestroy;
+		softCacheOnNextDestroy = false;
 
 		// 离线渲染 + Replay 输入源：渲染请求只由设置页「渲染下一首曲目」置位，
 		// 这里【不自动置位】——普通回放局应该照常游玩，不进渲染。
@@ -5566,7 +5576,17 @@ tempScore += '${lblScore}: ${songScore}';
 				case 0:
 					cachePopUpScore(); // 第1帧：缓存评分弹窗图片
 				case 1:
-					Paths.clearUnusedMemory(); // 第2帧：GC清理（画面已渲染后执行）
+					// 第2帧：GC清理（画面已渲染后执行）。
+					// 重玩时跳过：此时上一局保留的贴图可能还没全部被本局重新登记，
+					// clearUnusedMemory 会把它们连同 GPU 纹理一起销毁，造成概率性缺图。
+					if (!_skipDeferredGcOnStart)
+						Paths.clearUnusedMemory();
+					else
+					{
+						#if cpp
+						trace('[CACHE] 重玩：跳过第2帧 clearUnusedMemory，保留本局正在登记的贴图');
+						#end
+					}
 				default:
 					_deferredInitStep = -2; // 完成
 			}
@@ -10200,7 +10220,18 @@ ensureNoteLodBuffer(lodCols, lodStride);
 
 		// 退出/重开歌曲时释放本局加载的贴图/音频缓存：否则这些资源被 localTrackedAssets
 		// 永久钉住，回到菜单后 GC 无法回收，内存从 ~100MB 累积到 ~500MB 不回落。
-		Paths.clearStoredMemory();
+		// 重玩例外：保留纹理/音频缓存，只失效 atlas 帧与保护表，避免新状态拿到已销毁资源。
+		if (softCacheOnNextDestroy)
+		{
+			#if cpp
+			trace('[CACHE] PlayState.destroy: 重玩软清理（保留纹理与音频缓存）');
+			#end
+			Paths.releaseForSongRestart();
+			Note.clearAtlasCache();
+			// 故意不在这里复位：新 PlayState.create() 还要读它来跳过第 2 帧清理。
+		}
+		else
+			Paths.clearStoredMemory();
 		shutdownThread = true;
 		_syncThreadGen++; // 让所有代次的看门狗线程退出，释放对 this(整个state图)的引用
 		FlxG.signals.preUpdate.remove(checkForResync);

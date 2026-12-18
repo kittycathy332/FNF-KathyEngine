@@ -724,6 +724,11 @@ class Note extends FlxSprite
 	// reloadNote，若不缓存则每颗音符都重新解析 XML，大谱面会卡死。缓存后同一皮肤
 	// 仅解析一次，重映射只重建每颗音符的动画帧（廉价）。
 	static var _atlasCache:Map<String, FlxAtlasFrames> = new Map();
+	/** 重玩时由 PlayState.destroy() 调用：清掉自己的图集帧缓存，避免跨状态复用已失效的 Frames。 */
+	public static function clearAtlasCache():Void
+	{
+		_atlasCache = new Map();
+	}
 	static function getCachedSparrowAtlas(key:String):FlxAtlasFrames
 	{
 		if (_atlasCache.exists(key))

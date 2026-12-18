@@ -71,6 +71,28 @@ class Paths
 
 	public static var dumpExclusions:Array<String> = ['assets/shared/music/freakyMenu.$SOUND_EXT', 'assets/shared/mobile/touchpad/bg.png'];
 
+	/**
+	 * 重玩专用软清理：解除 localTrackedAssets 保护、失效 atlas 帧缓存与 songs 资源缓存、
+	 * 释放流式试听句柄；但保留 currentTrackedAssets / currentTrackedSounds 里的 GPU 纹理与
+	 * 已解码音频，让紧接着重建的 PlayState 能直接命中缓存。
+	 *
+	 * 只在调用方确认「马上重建同一个 PlayState」时置位（GameOver 重试 / Pause 重开 / 切难度）。
+	 * 退出到菜单仍必须走 clearStoredMemory() 硬清理，否则资源会永久钉在内存里。
+	 */
+	public static function releaseForSongRestart()
+	{
+		var released:Int = localTrackedAssets.length;
+		var kept:Int = 0;
+		for (_ in currentTrackedAssets.keys()) kept++;
+		#if debug
+		trace('[CACHE] releaseForSongRestart: 解除 $released 项保护，保留 $kept 张纹理');
+		#end
+		releaseAllStreamSounds();
+		localTrackedAssets = [];
+		_atlasCache = new Map();
+		#if !html5 openfl.Assets.cache.clear("songs"); #end
+	}
+
 	// haya I love you for the base cache dump I took to the max
 	public static function clearUnusedMemory()
 	{
