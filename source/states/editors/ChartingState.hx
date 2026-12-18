@@ -14,6 +14,8 @@ import flixel.util.FlxTimer;
 import flixel.system.scaleModes.ChartingScaleMode;
 import flixel.system.scaleModes.BaseScaleMode;
 import flixel.addons.display.waveform.FlxWaveform;
+import flixel.addons.display.waveform.FlxWaveformBuffer;
+import flixel.addons.display.waveform.WaveformStreamBuilder;
 import flixel.addons.display.waveform.FlxWaveform.WaveformDrawMode;
 import flixel.addons.display.waveform.FlxWaveform.WaveformOrientation;
 import flixel.addons.display.waveform.FlxWaveform.WaveformAlignment;
@@ -279,6 +281,11 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 	var preloadedMetaNotes:Array<MetaNote> = [];
 	private var useOptimizedLoading:Bool = false; // 本次编辑实际采用的加载方式
 
+	// 按 section 分组的音符索引：section 号 → 该 section 的音符下标列表。
+	// loadSection 切小节时原本要全表扫描 preloadedNoteData（1049 万次），
+	// 有这个索引后直接取当前小节的列表，从 O(N) 降到 O(当前小节音符数)。
+	private var notesBySection:Map<Int, Array<Int>> = new Map();
+
 	// ===== 异步保存状态 =====
 	// 279MB / 1049 万音符的谱面，保存时的 updateChartData + 深拷贝 + JsonPrinter
 	// 全部同步跑在主线程会卡死几十秒到几分钟。这里把「整理数据 + 序列化 + 写文件」
@@ -325,7 +332,10 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 				{
 					var noteArr:Array<Dynamic> = notes[j];
 					if (noteArr == null || noteArr.length < 1) continue;
-					var t:Float = Std.parseFloat(Std.string(noteArr[0]));
+					// 直接读 Float：原 Std.parseFloat(Std.string(noteArr[0])) 对 1049 万音符
+					// 每颗做「数字→字符串→数字」无用往返，实测约 6 秒。与 PlayState 同款修法。
+					var v:Dynamic = noteArr[0];
+					var t:Float = Std.isOfType(v, Float) || Std.isOfType(v, Int) ? v : Std.parseFloat(Std.string(v));
 					if (!Math.isNaN(t) && t > lastStrumTimeMs)
 						lastStrumTimeMs = t;
 				}
@@ -540,6 +550,23 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 	
 	var vortexEnabled:Bool = false;
 	var waveformEnabled:Bool = false;
+
+	// 波形按需解码缓存：进入编谱器时音频走流式（不解码完整 PCM），
+	// 波形真正显示时才用独立 VorbisFile 句柄完整解码对应音频并缓存。
+	// key = WaveformTarget 的序号（INST=0/PLAYER=1/OPPONENT=2）。
+	private var _waveSongModDir:String = '';
+	private var _waveBuffers:Map<String, AudioBuffer> = new Map(); // key=音频路径；voc/opp 常指向同一文件，共用一份
+	private var _waveSongKey:String = ''; // 缓存对应的曲名；只在换曲时清空，避免每次进编谱器重复解码
+	private var _waveInitPending:Bool = false; // create 完成后首帧再刷新波形，避免解码阻塞 create 造成黑屏
+	// 分帧包络（库版波形专用）：_waveFbBuffers 存已完成的包络 buffer；
+	// _waveBuilders 是待分帧解码的任务（按音频路径去重），每帧 update 里 step 一小块。
+	private var _waveFbBuffers:Map<String, FlxWaveformBuffer> = new Map();
+	private var _waveBuilders:Array<WaveformStreamBuilder> = [];
+	private var _waveBuildPaths:Array<String> = []; // 与 _waveBuilders 一一对应
+	private var _waveNeedsRefresh:Bool = false; // 包络完成后请求一次波形重绘
+	// 波形加载提示框（屏幕左侧，分帧解码期间显示）
+	private var _waveHintBox:FlxSprite;
+	private var _waveHintText:FlxText;
 	var waveformTargets:Array<WaveformTarget> = [INST]; // 库版：可多选
 	var waveformTargetLegacy:WaveformTarget = INST;     // 旧版：单选
 	var waveformStyle:WaveformStyle = LIBRARY;
@@ -553,6 +580,8 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 	var waveformLibPreRenderCursor:Int = 0;                 // 后台预渲染轮询游标
 	var waveformLibLoadedBuffers:Array<AudioBuffer> = [null, null, null];      // 前台各目标已加载的音频缓冲
 	var waveformLibBackLoadedBuffers:Array<AudioBuffer> = [null, null, null];  // 后台各目标已加载的音频缓冲（与前台独立，避免后台上台互跳过 loadData）
+	var waveformLibLoadedFbBuffers:Array<FlxWaveformBuffer> = [null, null, null];      // 前台各目标已加载的分帧包络
+	var waveformLibBackLoadedFbBuffers:Array<FlxWaveformBuffer> = [null, null, null];  // 后台各目标已加载的分帧包络（与前台独立）
 	// flixel-waveform 库版的独立样式参数（与旧版各存一套，互不影响）
 	var waveformLibColor:String = '0F4C81';
 	var waveformLibDrawMode:String = 'COMBINED';
@@ -566,8 +595,21 @@ class ChartingState extends MusicBeatState implements PsychUIEventHandler.PsychU
 	// 定义全局字体变量
 	public static var defaultFont:String = Paths.font(Language.get('uitab_font'));
 
+	// 黑屏诊断：编谱器 create() 分段计时（零行为改动，仅打印日志）
+	private static var _chartCreateMark:Float = 0;
+	private static var _chartCreateStart:Float = 0;
+	private static function cmark(label:String):Void
+	{
+		var now:Float = Sys.time();
+		trace('[CHART-CREATE] ' + label + ': ' + Math.round((now - _chartCreateMark) * 1000) + 'ms');
+		_chartCreateMark = now;
+	}
+
 	override function create()
 	{
+		_chartCreateMark = Sys.time();
+		_chartCreateStart = _chartCreateMark;
+		trace('[CHART-CREATE] === 进入编谱器 create ===');
 		// Kathy 编谱器内启用 4px 圆角皮肤（含自绘图标帧）；必须在创建任何 PsychUI* 控件之前。
 		// 其它编辑器 radius=0，保持原 png 帧与方角。destroy() 会还原。
 		PsychUIRounded.radius = 4;
@@ -612,13 +654,15 @@ if(_shouldReset) Conductor.songPosition = 0;
 		opponentVocals.looped = true;
 
 	initPsychCamera();
-	camUI = new FlxCamera();
-	camUI.bgColor.alpha = 0;
-	FlxG.cameras.add(camUI, false);
-
+	// 相机层叠顺序（从下到上）：主相机(网格/音符) → camChart(角色) → camUI(UI box) → camTopBar(菜单条)。
+	// 注意：camChart 必须在 camUI 之前添加，否则开启"显示角色"时角色会盖住 UI box。
 	camChart = new FlxCamera();
 	camChart.bgColor.alpha = 0;
 	FlxG.cameras.add(camChart, false);
+
+	camUI = new FlxCamera();
+	camUI.bgColor.alpha = 0;
+	FlxG.cameras.add(camUI, false);
 
 	// 最上层相机（透明背景）：只画顶部菜单条与叠加其上的信息文本。
 	// FlxG.cameras 由 initPsychCamera() 每次进 state 时 reset，切 state 自动清理，不会累积。
@@ -678,6 +722,7 @@ if(_shouldReset) Conductor.songPosition = 0;
 			chartEditorSave.data.customNextGridColors = ['5F5F5F', '4A4A4A'];
 		
 		changeTheme(chartEditorSave.data.theme != null ? chartEditorSave.data.theme : DEFAULT, false);
+		cmark('存档读取+主题');
 
 		createGrids();
 
@@ -1005,8 +1050,8 @@ if(_shouldReset) Conductor.songPosition = 0;
 			return boxInputAllowed();
 		};
 
-		outputTxt = new FlxText(25, FlxG.height - 50, FlxG.width - 50, '', 20);
-		outputTxt.setFormat(Paths.font(Language.get('uitab_font')), 20);
+		outputTxt = new FlxText(25, FlxG.height - 50, FlxG.width - 50, '', 16);
+		outputTxt.setFormat(Paths.font("unifont-18.0.01.otf"), 16);
 		outputTxt.borderSize = 2;
 		outputTxt.borderStyle = OUTLINE_FAST;
 		outputTxt.scrollFactor.set();
@@ -1039,12 +1084,18 @@ if(_shouldReset) Conductor.songPosition = 0;
 		upperBox.active = false;
 
 		// 顶部条信息（FPS+内存峰值居中、版本右上角）+ 深浅色主题套用
+		cmark('网格+UI控件+贴图');
+
 		createTopBarInfo();
 		applyTopBarTheme();
 		createAsyncSaveOverlay();
+		createWaveHint();
+		cmark('顶部条+异步保存遮罩');
 
 		loadMusic();
+		cmark('loadMusic(音频解码)');
 		reloadNotesDropdowns();
+		cmark('reloadNotesDropdowns');
 		if(!_shouldReset)
 		{
 			vocals.time = opponentVocals.time = FlxG.sound.music.time = Conductor.songPosition - Conductor.offset;
@@ -1055,6 +1106,7 @@ if(_shouldReset) Conductor.songPosition = 0;
 		}
 
 		reloadNotes();
+		cmark('reloadNotes(谱面音符)');
 		updateGridVisibility();
 
 		// CHARACTERS FOR THE DROP DOWNS
@@ -1073,11 +1125,13 @@ if(_shouldReset) Conductor.songPosition = 0;
 		gameOverCharDropDown.list = gameOverCharacters;
 
 		stageDropDown.list = loadFileList('stages/', 'data/stageList.txt');
+		cmark('角色/舞台列表');
 		onChartLoaded();
+		cmark('onChartLoaded');
 
-		var tipText:FlxText = new FlxText(FlxG.width - 210, FlxG.height - 30, 200, (controls.mobileC ? Language.get('charting_forhelptextm') : Language.get('charting_forhelptextpc')), 20);
+		var tipText:FlxText = new FlxText(FlxG.width - 210, FlxG.height - 30, 200, (controls.mobileC ? Language.get('charting_forhelptextm') : Language.get('charting_forhelptextpc')), 16);
 		tipText.cameras = [camUI];
-		tipText.setFormat(Paths.font("unifont-18.0.01.otf"), 18, FlxColor.WHITE, RIGHT);
+		tipText.setFormat(Paths.font("unifont-18.0.01.otf"), 16, FlxColor.WHITE, RIGHT);
 		tipText.borderColor = FlxColor.BLACK;
 		tipText.scrollFactor.set();
 		tipText.borderSize = 1;
@@ -1097,7 +1151,7 @@ if(_shouldReset) Conductor.songPosition = 0;
 		
 		fullTipText = new FlxText(0, 0, FlxG.width - 200);
 		// 键位表变长后 24px 会超出 720 高度，缩到 18px 保证整页可读
-		fullTipText.setFormat(Paths.font("unifont-18.0.01.otf"), 18, FlxColor.WHITE, CENTER);
+		fullTipText.setFormat(Paths.font("unifont-18.0.01.otf"), 16, FlxColor.WHITE, CENTER);
 		fullTipText.cameras = [camUI];
 		fullTipText.scrollFactor.set();
 		fullTipText.visible = fullTipText.active = false;
@@ -1168,6 +1222,8 @@ if(_shouldReset) Conductor.songPosition = 0;
 
 		// 构建窗口缩放提示 UI（默认隐藏，仅在窗口明显缩放或需要重载时显示）
 		buildResizePromptUI();
+		cmark('super.create+角色初始化+结尾');
+		trace('[CHART-CREATE] === create 总耗时 ' + Math.round((Sys.time() - _chartCreateStart) * 1000) + 'ms ===');
 	}
 
 	function initCharacters()
@@ -1723,6 +1779,15 @@ if(_shouldReset) Conductor.songPosition = 0;
 			return;
 		}
 
+		// 首帧启动波形分帧解码：create 已返回、界面已显示。
+		if (_waveInitPending)
+		{
+			_waveInitPending = false;
+			startWaveBuild();
+		}
+		// 每帧推进一点波形解码（预算 ~6ms），完成后自动重绘波形。
+		updateWaveBuilders();
+
 		// HaxeUI 菜单栏点击穿透保护：点击菜单栏区域、菜单打开或刚关闭时忽略制谱器的鼠标操作。
 		// 必须用 HaxeUI 自己的坐标（MouseHelper.currentWorldY），它与菜单栏的命中测试一致；
 		// 不能用 screenY（屏幕像素坐标，窗口缩放后会漏）或 FlxG.mouse.y（制谱器默认相机纵向滚动，会偏移）。
@@ -1758,7 +1823,7 @@ if(_shouldReset) Conductor.songPosition = 0;
 				var nxt:Int = src + 1;
 				if(waveformLibBackSection[i] == nxt && waveformLibBackSprites[i] != null) continue;
 				waveformLibBackSprites[i].autoUpdateBitmap = false; // 后台缓冲手动重绘，避免 setter 标记 dirty 拖到换显时重复重绘
-				if(paintLibWaveform(waveformLibBackSprites[i], targetOrder[i], nxt, waveformLibBackLoadedBuffers))
+				if(paintLibWaveform(waveformLibBackSprites[i], targetOrder[i], nxt, waveformLibBackLoadedBuffers, waveformLibBackLoadedFbBuffers))
 				{
 					waveformLibBackSprites[i].generateWaveformBitmap();
 					waveformLibBackSprites[i].dirty = true;
@@ -4421,13 +4486,25 @@ if(_shouldReset) Conductor.songPosition = 0;
 		setSongPlaying(false);
 		var time:Float = Conductor.songPosition;
 
+		// 编谱器音频加载方式：跟随 streamSongAudio 设置（默认 true）。
+		// 流式只 open+读头，进入编谱器不再完整解码整首 ogg（实测省 2+ 秒黑屏）。
+		// 波形需要完整 PCM，改为按需独立解码（见 waveBufferFor）。
+		function loadSongAudioPref(song:String, fileBase:String, modDir:String):Sound
+		{
+			return ClientPrefs.data.streamSongAudio
+				? Paths.loadSongAudioStream(song, fileBase, modDir)
+				: Paths.loadSongAudio(song, fileBase, modDir);
+		}
+
 		// 让音频从真正包含该歌曲的模组目录解析，避免模组沿用 funkin 曲名时误加载 funkin 内置资源。
 		// 逻辑与 PlayState 一致：优先用当前模组目录，缺失再扫描所有模组；用 loadSongAudio（不回退 funkin）判定。
 		var prevModDir:String = Mods.currentModDirectory;
 		var songModDir:String = Mods.currentModDirectory;
 		function modHasAudio(mod:String, song:String, fileBase:String):Bool
 		{
-			return Paths.loadSongAudio(song, fileBase, mod) != null;
+			// 只判断文件是否存在即可——这里用 loadSongAudio 会把候选音频完整解码一遍
+			// （实测整首 318s ogg 约 2s），而结果只是拿来做 != null 的存在性判断。
+			return Paths.songAudioExists(song, fileBase, mod);
 		}
 		// 探测某 mod 是否含有该曲音频：含 SpecialInst/SpecialVocal 的带后缀文件也算（与 FreeplayState 一致）。
 		function modHasSong(mod:String, song:String):Bool
@@ -4441,6 +4518,8 @@ if(_shouldReset) Conductor.songPosition = 0;
 		}
 		#if MODS_ALLOWED
 		// 优先当前模组目录（与 PlayState 的 _lastLoadedModDirectory 语义一致），缺失再扫描所有模组以兜底同名曲冲突。
+		trace('[CHART-AUDIO] modHasSong 探测开始');
+		var __modProbeT0:Float = Sys.time();
 		if (!modHasSong(songModDir, PlayState.SONG.song))
 		{
 			songModDir = '';
@@ -4454,7 +4533,20 @@ if(_shouldReset) Conductor.songPosition = 0;
 			}
 		}
 		#end
+		trace('[CHART-AUDIO] modHasSong 探测完成: ' + Math.round((Sys.time() - __modProbeT0) * 1000) + 'ms, songModDir=' + songModDir);
 		Mods.currentModDirectory = songModDir;
+		_waveSongModDir = songModDir; // 波形按需解码用
+		// 只在换曲时清空波形缓存：同一首歌反复进编谱器应复用已解码的 PCM，
+		// 否则每次都重新解码三个音频（实测 3.6 秒），把流式加载的收益全吃掉。
+		var newWaveKey:String = songModDir + '|' + PlayState.SONG.song;
+		if (newWaveKey != _waveSongKey)
+		{
+			_waveBuffers = new Map();
+			_waveFbBuffers = new Map();
+			_waveBuilders = [];
+			_waveBuildPaths = [];
+			_waveSongKey = newWaveKey;
+		}
 
 		if(killAudio)
 		{
@@ -4480,11 +4572,16 @@ if(_shouldReset) Conductor.songPosition = 0;
 
 		try
 		{
+			var __instT0:Float = Sys.time();
 			var instFileBase:String = (PlayState.SONG.specialInst != null && PlayState.SONG.specialInst.length > 0) ? 'Inst-${PlayState.SONG.specialInst}' : 'Inst';
-				FlxG.sound.playMusic(Paths.loadSongAudio(PlayState.SONG.song, instFileBase, songModDir), 0);
+				FlxG.sound.playMusic(loadSongAudioPref(PlayState.SONG.song, instFileBase, songModDir), 0);
+			trace('[CHART-AUDIO] Inst 加载(' + (ClientPrefs.data.streamSongAudio ? '流式' : '完整') + ')+playMusic: '
+				+ Math.round((Sys.time() - __instT0) * 1000) + 'ms, music.length=' + Math.round(FlxG.sound.music.length) + 'ms');
+			var __seekT0:Float = Sys.time();
 			FlxG.sound.music.pause();
 			FlxG.sound.music.time = time;
 			FlxG.sound.music.onComplete = (function() songFinished = true);
+			trace('[CHART-AUDIO] Inst pause+seek: ' + Math.round((Sys.time() - __seekT0) * 1000) + 'ms');
 		}
 		catch(e:Exception)
 		{
@@ -4493,8 +4590,11 @@ if(_shouldReset) Conductor.songPosition = 0;
 			return;
 		}
 
+		var __cleanupT0:Float = Sys.time();
 		@:privateAccess vocals.cleanup(true);
 		@:privateAccess opponentVocals.cleanup(true);
+		trace('[CHART-AUDIO] vocals.cleanup: ' + Math.round((Sys.time() - __cleanupT0) * 1000) + 'ms');
+		var __vocalT0:Float = Sys.time();
 		if (PlayState.SONG.needsVoices)
 		{
 			try
@@ -4509,7 +4609,10 @@ if(_shouldReset) Conductor.songPosition = 0;
 					// 优先 Voices-{角色}-SpecialVocal > Voices-Player/Opponent-SpecialVocal > Voices-SpecialVocal，命中即止（任一存在即可）。
 					if (PlayState.SONG.specialVocal != null && PlayState.SONG.specialVocal.length > 0)
 						fileBase += '-' + PlayState.SONG.specialVocal;
-					return Paths.loadSongAudio(PlayState.SONG.song, fileBase, songModDir);
+					// 先用只查文件的方式判断候选是否存在，避免对不存在的候选也走 loadSongAudio
+					// （后者即使文件不存在也要走一遍路径解析/缓存查询；命中才真正解码）。
+					if (!Paths.songAudioExists(PlayState.SONG.song, fileBase, songModDir)) return null;
+					return loadSongAudioPref(PlayState.SONG.song, fileBase, songModDir);
 				}
 
 				// 加载玩家vocal
@@ -4562,7 +4665,12 @@ if(_shouldReset) Conductor.songPosition = 0;
 			}
 			catch (e:Dynamic) {}
 		}
+		trace('[CHART-AUDIO] vocals 解码: ' + Math.round((Sys.time() - __vocalT0) * 1000) + 'ms');
 		Mods.currentModDirectory = prevModDir;
+
+		var __cacheT0:Float = Sys.time();
+		_cacheSections();
+		trace('[CHART-AUDIO] _cacheSections: ' + Math.round((Sys.time() - __cacheT0) * 1000) + 'ms');
 
 		#if DISCORD_ALLOWED
 		DiscordClient.changePresence('Chart Editor', 'Song: ' + PlayState.SONG.song);
@@ -4570,8 +4678,9 @@ if(_shouldReset) Conductor.songPosition = 0;
 
 		updateAudioVolume();
 		setPitch();
-		_cacheSections();
-		updateWaveform();
+		// 不在这里同步刷新波形：按需解码完整 PCM 会阻塞 create。
+		// 改为首帧 update 时刷新，让界面先显示出来。
+		_waveInitPending = true;
 	}
 
 	function onSongComplete()
@@ -4650,23 +4759,30 @@ if(_shouldReset) Conductor.songPosition = 0;
 		preloadedNoteData = [];
 		preloadedSecNum = [];
 		preloadedMetaNotes = [];
+		notesBySection = new Map();
 
 		useOptimizedLoading = resolveOptimizedLoading();
 		trace('[OptimizedNoteLoading] ChartingState → ' + (useOptimizedLoading ? 'OPTIMIZED' : 'LEGACY'));
 
 		if (useOptimizedLoading)
 		{
-			// 优化模式：只预保存数据
+			// 优化模式：只预保存数据，同时建 section→音符索引
 			for (secNum => section in PlayState.SONG.notes)
 				for (note in section.sectionNotes)
 					if(note != null)
 					{
+						var idx:Int = preloadedNoteData.length;
 						preloadedNoteData.push(note);
 						preloadedSecNum.push(secNum);
 						preloadedMetaNotes.push(null); // 预留位置，后面才创建 MetaNote
+						// 建索引：这个 section 包含哪些音符下标
+						var list:Array<Int> = notesBySection.get(secNum);
+						if (list == null) { list = []; notesBySection.set(secNum, list); }
+						list.push(idx);
 					}
 
-			trace('Optimized mode: preloaded ${preloadedNoteData.length} notes, no MetaNotes created yet');
+			trace('Optimized mode: preloaded ${preloadedNoteData.length} notes, no MetaNotes created yet'
+				+ ' | section 索引已建（切小节不再全表扫描）');
 		}
 		else
 		{
@@ -5146,28 +5262,20 @@ if(_shouldReset) Conductor.songPosition = 0;
 				if (showNextSection && curSec < PlayState.SONG.notes.length - 1) secToCheck.push(curSec + 1);
 			}
 
-			for (i in 0...preloadedNoteData.length)
+			// 用预建索引直接取当前/前后小节的音符下标，不再全表扫描 1049 万音符。
+			for (s in secToCheck)
 			{
-				var secForNote = preloadedSecNum[i];
-				var shouldCreate = false;
-				for (s in secToCheck)
+				var idxs:Array<Int> = notesBySection.get(s);
+				if (idxs == null) continue;
+				for (i in idxs)
 				{
-					if (secForNote == s)
-					{
-						shouldCreate = true;
-						break;
-					}
-				}
-
-				if (shouldCreate && preloadedMetaNotes[i] == null)
-				{
-					// 创建 MetaNote
-					var newNote = createNote(preloadedNoteData[i], secForNote);
+					if (preloadedMetaNotes[i] != null) continue; // 已创建过
+					var newNote:MetaNote = createNote(preloadedNoteData[i], s);
 					preloadedMetaNotes[i] = newNote;
 					notes.push(newNote);
 				}
 			}
-			
+
 			notes.sort(PlayState.sortByTime);
 		}
 
@@ -7908,16 +8016,37 @@ for (i in 0...GRID_PLAYERS)
 		}
 	}
 
+	// 波形分帧解码提示框（屏幕左侧，camUI 固定）
+	function createWaveHint()
+	{
+		var hintY:Float = 300; // 播放信息 box(约 y40~240)下方
+		_waveHintBox = new FlxSprite(20, hintY).makeGraphic(230, 54, 0xCC1C1C1C);
+		_waveHintBox.cameras = [camUI];
+		_waveHintBox.scrollFactor.set();
+		_waveHintBox.visible = false;
+		add(_waveHintBox);
+
+		_waveHintText = new FlxText(28, hintY + 6, 214, '', 16);
+		_waveHintText.setFormat(Paths.font("unifont-18.0.01.otf"), 16, 0xFFA9D9FF, LEFT);
+		_waveHintText.cameras = [camUI];
+		_waveHintText.scrollFactor.set();
+		_waveHintText.text = '波形加载中...';
+		_waveHintText.visible = false;
+		add(_waveHintText);
+	}
+
 	function createTopBarInfo()
 	{
 		var font:String = Paths.font(Language.get('uitab_font'));
 		var fgColor:Int = isChartEditorLightTheme() ? 0xFF444444 : 0xFFFFFFFF;
 
 		// FPS+内存峰值（移动端再追加电量）：全宽字段 + 水平居中，文本垂直居中对齐
+		// uitab_font 是 fusion-pixel-12px 像素字体，只能在 12px 用；放大到 16 会拉伸变糊。
 		topBarFpsMemText = new FlxText(0, 0, FlxG.width, '', 12);
 		topBarFpsMemText.setFormat(font, 12, fgColor, CENTER);
 		topBarFpsMemText.scrollFactor.set();
-		topBarFpsMemText.antialiasing = ClientPrefs.data.antialiasing;
+		// 像素字体(fusion-pixel-12px)开抗锯齿会糊边缘，和菜单条一样显式关闭
+		topBarFpsMemText.antialiasing = false;
 		topBarFpsMemText.text = 'FPS: --    内存峰值: --MB';
 		topBarFpsMemText.y = (haxeMenuBarHeight - topBarFpsMemText.height) / 2;
 		if (camTopBar != null) topBarFpsMemText.cameras = [camTopBar];
@@ -7929,7 +8058,7 @@ for (i in 0...GRID_PLAYERS)
 		topBarVersionText = new FlxText(0, 0, 320, 'Kathy v' + MainMenuState.kathyEngineVersion, 12);
 		topBarVersionText.setFormat(font, 12, fgColor, RIGHT);
 		topBarVersionText.scrollFactor.set();
-		topBarVersionText.antialiasing = ClientPrefs.data.antialiasing;
+		topBarVersionText.antialiasing = false;
 		topBarVersionText.x = FlxG.width - topBarVersionText.width - 8;
 		topBarVersionText.y = (haxeMenuBarHeight - topBarVersionText.height) / 2;
 		if (camTopBar != null) topBarVersionText.cameras = [camTopBar];
@@ -11484,11 +11613,17 @@ function adaptNotesToNewTimes(oldTimes:Array<Float>)
 				default: null;
 			}
 
-			@:privateAccess
-			if (sound != null && sound._sound != null && sound._sound.__buffer != null)
+			// 流式加载下 _sound.__buffer 为空，优先用按需解码的完整 PCM
+			var wbuf:AudioBuffer = waveBufferFor(t);
+			if (wbuf == null)
 			{
-				var bytes:Bytes = sound._sound.__buffer.data.toBytes();
-				wavData = waveformData(sound._sound.__buffer, bytes, cachedSectionTimes[curSec] - Conductor.offset, cachedSectionTimes[curSec+1] - Conductor.offset, 1, wavData, height);
+				@:privateAccess
+				wbuf = (sound != null && sound._sound != null) ? sound._sound.__buffer : null;
+			}
+			if (wbuf != null && wbuf.data != null)
+			{
+				var bytes:Bytes = wbuf.data.toBytes();
+				wavData = waveformData(wbuf, bytes, cachedSectionTimes[curSec] - Conductor.offset, cachedSectionTimes[curSec+1] - Conductor.offset, 1, wavData, height);
 			}
 
 			// Draws
@@ -11553,13 +11688,187 @@ function adaptNotesToNewTimes(oldTimes:Array<Float>)
 		#end
 	}
 
+	#if (sys && lime_vorbis)
+	// 降采样倍数：必须让「一个小节的采样数」远大于放大后的像素数，否则 step→0 波形消失。
+	// 实测：N=64 时 600% 缩放 step=1（几乎消失），RMS 也因抽样太稀而失真（蓝绿重合）。
+	// N=8 时内存仅 ~13MB（可接受），600% 缩放 step≈7，RMS 保真接近完整 PCM。
+	static inline var WAVE_DOWNSAMPLE:Int = 8;
+
+	/** 首帧启动：为每个需要的音频路径建一个分帧包络构建器（按路径去重） */
+	function startWaveBuild()
+	{
+		if (!waveformEnabled) return; // 波形没开就不解码
+
+		// 收集当前需要显示的波形目标（库版多选 / 旧版单选）
+		var targets:Array<WaveformTarget> = (waveformStyle == LIBRARY) ? waveformTargets.copy() : [waveformTargetLegacy];
+		var paths:Array<String> = [];
+		for (t in targets)
+		{
+			var fileBase:String = waveAudioFileBase(t);
+			if (fileBase == null) continue; // 该轨无独立音频，不建波形
+			var path:String = Paths.getSongAudioPath(PlayState.SONG.song, fileBase, _waveSongModDir);
+			if (path == null || path.length < 4) continue;
+			if (_waveFbBuffers.exists(path) || paths.indexOf(path) >= 0) continue; // 已缓存 / 已排队
+			paths.push(path);
+		}
+
+		for (path in paths)
+		{
+			try
+			{
+				var vorbis = lime.media.vorbis.VorbisFile.fromFile(path);
+				if (vorbis == null) continue;
+				var b:WaveformStreamBuilder = WaveformStreamBuilder.begin(vorbis, WAVE_DOWNSAMPLE);
+				if (b.done) { try vorbis.clear() catch (e:Dynamic) {}; continue; }
+				_waveBuilders.push(b);
+				_waveBuildPaths.push(path);
+			}
+			catch (e:Dynamic)
+			{
+				trace('[CHART-WAVE] 启动分帧解码失败: ' + path + ' ' + Std.string(e));
+			}
+		}
+		if (_waveBuilders.length > 0)
+			trace('[CHART-WAVE] 分帧解码启动 ' + _waveBuilders.length + ' 个音频（每帧 ~6ms）');
+	}
+
+	/** 每帧推进包络解码，完成后存入缓存并请求重绘 */
+	function updateWaveBuilders()
+	{
+		if (_waveBuilders.length == 0)
+		{
+			if (_waveHintBox != null && _waveHintBox.visible)
+			{
+				_waveHintBox.visible = false;
+				_waveHintText.visible = false;
+			}
+			if (_waveNeedsRefresh)
+			{
+				_waveNeedsRefresh = false;
+				updateWaveform();
+			}
+			return;
+		}
+
+		// 显示进度提示（平均进度）
+		if (_waveHintBox != null)
+		{
+			var prog:Float = 0;
+			for (b in _waveBuilders) prog += b.progress;
+			prog /= _waveBuilders.length;
+			_waveHintBox.visible = true;
+			_waveHintText.visible = true;
+			_waveHintText.text = '波形加载中 ' + Math.round(prog * 100) + '%';
+		}
+
+		var t0:Float = Sys.time();
+		var i:Int = _waveBuilders.length - 1;
+		while (i >= 0)
+		{
+			var b:WaveformStreamBuilder = _waveBuilders[i];
+			// 每帧给全部 builder 合计 ~16ms 预算（比 6ms 快 2.5 倍完成，界面仍流畅）
+			b.step(256 * 1024);
+			if (b.done)
+			{
+				var path:String = _waveBuildPaths[i];
+				var fb:FlxWaveformBuffer = b.finish();
+				if (fb != null) _waveFbBuffers.set(path, fb);
+				trace('[CHART-WAVE] 分帧解码完成: ' + path.substr(path.lastIndexOf('/') + 1));
+				_waveBuilders.splice(i, 1);
+				_waveBuildPaths.splice(i, 1);
+				// 释放 vorbis 句柄
+				#if lime_vorbis
+				try b.vorbis.clear() catch (e:Dynamic) {}
+				#end
+			}
+			i--;
+			if ((Sys.time() - t0) * 1000 > 16) break; // 预算用尽，剩下的下一帧继续
+		}
+		if (_waveBuilders.length == 0) _waveNeedsRefresh = true;
+	}
+	#end
+
+	/**
+	 * 波形按需解码：用独立 VorbisFile 句柄把目标 t 对应的音频完整解码成 AudioBuffer 并缓存。
+	 * 只在波形真正开启/滚动到需要显示时才调用（首次约几百 ms），进入编谱器时不再预解码。
+	 * fileBase 规则必须与 loadMusic 里 Inst / tryVoices 完全保持一致，否则波形会对错音频。
+	 */
+	function waveAudioFileBase(t:WaveformTarget):String
+	{
+		if (t == INST)
+		{
+			return (PlayState.SONG.specialInst != null && PlayState.SONG.specialInst.length > 0)
+				? 'Inst-' + PlayState.SONG.specialInst : 'Inst';
+		}
+		var postfix:String = (t == PLAYER) ? characterData.vocalsP1 : characterData.vocalsP2;
+		var fallback:String = (t == PLAYER) ? 'Player' : 'Opponent';
+		var sv:String = (PlayState.SONG.specialVocal != null && PlayState.SONG.specialVocal.length > 0) ? PlayState.SONG.specialVocal : null;
+		function fb(p:String):String
+		{
+			var base:String = (p != null && p.length > 0) ? 'Voices-' + p : 'Voices';
+			if (sv != null) base += '-' + sv;
+			return base;
+		}
+		// 命中即止：角色名 → 侧名兜底 →（仅玩家）无后缀合并 Voices
+		for (p in [postfix, fallback])
+		{
+			var base:String = fb(p);
+			if (Paths.songAudioExists(PlayState.SONG.song, base, _waveSongModDir)) return base;
+		}
+		// 合并 Voices（无后缀）只画在玩家轨：对手轨没有独立人声时不显示波形，
+		// 否则同一条合并人声会被画到两侧，看起来像"没有对手音频却显示对手频谱"。
+		if (t == PLAYER)
+		{
+			var merged:String = fb(null); // 'Voices' 或 'Voices-{specialVocal}'
+			if (Paths.songAudioExists(PlayState.SONG.song, merged, _waveSongModDir)) return merged;
+		}
+		return null; // 对手轨无独立音频 → 不画波形
+	}
+
+	function waveBufferFor(t:WaveformTarget):AudioBuffer
+	{
+		#if (lime_cffi && !macro)
+		var fileBase:String = waveAudioFileBase(t);
+		if (fileBase == null) return null; // 该轨无独立音频
+		var path:String = Paths.getSongAudioPath(PlayState.SONG.song, fileBase, _waveSongModDir);
+		if (path == null || path.length < 4) return null;
+		// 按路径缓存：voc/opp 常共用同一个 Voices.ogg，只解码一次
+		var cached:AudioBuffer = _waveBuffers.get(path);
+		if (cached != null) return cached;
+		var buf:AudioBuffer = null;
+		try
+		{
+			// 必须完整解码：fromVorbisFile 只返回挂了句柄的流式壳（data 为空），波形画不出来。
+			// fromFile 走 lime_audio_load_file 一次性解出真实 PCM，正是波形需要的。
+			buf = lime.media.AudioBuffer.fromFile(path);
+		}
+		catch (e:Dynamic) { buf = null; }
+		if (buf != null && buf.data != null && buf.data.length > 0)
+		{
+			_waveBuffers.set(path, buf);
+			trace('[CHART-WAVE] 按需解码 ' + t + ': ' + fileBase + ' → ' + Math.round(buf.data.length / 1024) + 'KB');
+		}
+		else
+		{
+			buf = null; // 空数据视为失败，让调用方回退到 sound._sound.__buffer
+			trace('[CHART-WAVE] 解码失败 ' + t + ': ' + fileBase + ' path=' + path);
+		}
+		return buf;
+		#else
+		return null;
+		#end
+	}
+
 	// 把目标 t 的波形按给定 section 配置到位（几何、音轨、样式、时间窗口）。
 	// 返回是否有可用音频缓冲；前台由 autoUpdateBitmap 触发重绘，后台由调用方手动 generateWaveformBitmap()
 	// loadedBuffers：记录该精灵已加载的音频缓冲（前台/后台各自独立，避免后台上台互跳过 loadData）
-	function paintLibWaveform(wl:FlxWaveform, t:WaveformTarget, section:Int, ?loadedBuffers:Array<AudioBuffer>):Bool
+	function paintLibWaveform(wl:FlxWaveform, t:WaveformTarget, section:Int, ?loadedBuffers:Array<AudioBuffer>, ?loadedFbBuffers:Array<FlxWaveformBuffer>):Bool
 	{
 		#if (lime_cffi && !macro)
 		if(loadedBuffers == null) loadedBuffers = waveformLibLoadedBuffers;
+		// 分帧包络的加载标记必须与 loadedBuffers 配套（前台/后台各自独立），
+		// 否则双缓冲交换后标记与实际精灵错位 → 概率性波形空白/错位。
+		if(loadedFbBuffers == null) loadedFbBuffers = waveformLibLoadedFbBuffers;
 		var gridLayout = getGridLayout();
 		var height:Int = Std.int(opponentGridBg.height);
 		var waveformX:Float;
@@ -11589,18 +11898,51 @@ function adaptNotesToNewTimes(oldTimes:Array<Float>)
 			case PLAYER: vocals;
 			case OPPONENT: opponentVocals;
 		}
-		@:privateAccess
-		var buffer:AudioBuffer = (sound != null && sound._sound != null) ? sound._sound.__buffer : null;
-		if(buffer == null || buffer.data == null)
+		// 优先用分帧解码的包络 buffer（流式加载下的主路径，界面全程不卡）。
+		#if (sys && lime_vorbis)
+		var targetFileBase:String = waveAudioFileBase(t);
+		if (targetFileBase == null) { wl.visible = false; return false; } // 该轨无独立音频
+		var fbPath:String = Paths.getSongAudioPath(PlayState.SONG.song, targetFileBase, _waveSongModDir);
+		var fbBuf:FlxWaveformBuffer = (fbPath != null) ? _waveFbBuffers.get(fbPath) : null;
+		if (fbBuf != null)
 		{
-			wl.visible = false;
-			return false;
+			if (loadedFbBuffers[i] != fbBuf)
+			{
+				loadedFbBuffers[i] = fbBuf;
+				loadedBuffers[i] = null; // 让回退路径在切回时能重新判断
+				wl.loadDataFromFlxWaveformBuffer(fbBuf);
+			}
 		}
-
-		if(buffer != loadedBuffers[i])
+		else
+		#end
 		{
-			loadedBuffers[i] = buffer;
-			wl.loadDataFromAudioBuffer(buffer);
+			// 流式模式下绝不同步解码：只用分帧包络（唯一的波形数据源，避免两套 buffer 竞争
+			// 导致概率性错位/稀疏）。分帧完成后通过 _waveNeedsRefresh 主动重绘。
+			#if (sys && lime_vorbis)
+			if (ClientPrefs.data.streamSongAudio)
+			{
+				wl.visible = false;
+				return false;
+			}
+			#end
+			// 同步兜底只在「关闭流式 / 非 sys」时走：完整解码
+			var buffer:AudioBuffer = waveBufferFor(t);
+			if (buffer == null)
+			{
+				@:privateAccess
+				buffer = (sound != null && sound._sound != null) ? sound._sound.__buffer : null;
+			}
+			if(buffer == null || buffer.data == null)
+			{
+				wl.visible = false;
+				return false;
+			}
+			if(buffer != loadedBuffers[i])
+			{
+				loadedBuffers[i] = buffer;
+				loadedFbBuffers[i] = null;
+				wl.loadDataFromAudioBuffer(buffer);
+			}
 		}
 
 		// 应用库版独立样式参数（各 setter 仅在该值变化时重绘）
