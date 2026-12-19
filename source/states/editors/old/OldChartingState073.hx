@@ -2830,11 +2830,31 @@ class OldChartingState073 extends OldEditorState
 	 */
 	var noteTypeMirror:haxe.ds.ObjectMap<Dynamic, {t0:Dynamic, type:String}> = new haxe.ds.ObjectMap();
 
+	/**
+	 * 清掉镜像里已不在谱面的孤儿 key。
+	 * undo/redo 与改档会用深拷贝替换整份音符数组，旧对象仍被 ObjectMap 强引用，
+	 * 累积式登记会让镜像只增不减。这里按当前谱面对象做标记，删除所有失效 key。
+	 */
+	function pruneNoteTypeMirror():Void
+	{
+		if (noteTypeMirror == null) return;
+		var live:haxe.ds.ObjectMap<Dynamic, Bool> = new haxe.ds.ObjectMap();
+		if (_song != null && _song.notes != null)
+			for (sec in _song.notes)
+			{
+				if (sec == null || sec.sectionNotes == null) continue;
+				for (note in sec.sectionNotes) if (note != null) live.set(note, true);
+			}
+		for (key in noteTypeMirror.keys())
+			if (!live.exists(key)) noteTypeMirror.remove(key);
+	}
+
 	/** 抓全谱真值 —— 累积式，绝不覆盖已有的真值（升档时数据可能已被污染）。 */
 	function captureNoteTypeMirror():Void
 	{
 		if (noteTypeMirror == null) noteTypeMirror = new haxe.ds.ObjectMap();
 		if (_song == null || _song.notes == null) return;
+		pruneNoteTypeMirror();
 		for (sec in _song.notes)
 		{
 			if (sec == null || sec.sectionNotes == null) continue;
