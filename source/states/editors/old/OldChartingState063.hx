@@ -130,6 +130,21 @@ class OldChartingState063 extends OldEditorState
 	static inline var STASHED_NOTE_ORANGE_DARK:Int = 0xFF8C3A00;
 	static inline var STASHED_NOTE_HIGHLIGHT:Int = 0xFFFFFFFF;
 	static var sessionStashBySong:Map<String, Array<Dynamic>> = new Map<String, Array<Dynamic>>();
+	// 会话缓存 LRU：防止静态 Map 随反复进出/换谱无限增长（内存泄漏）。
+	// 保留最近 20 首足以覆盖「试玩后 SONG 重建」兜底，更早的暂存已随谱面落盘字段保存。
+	static var sessionStashLru:Array<String> = [];
+	static inline var SESSION_STASH_LRU_MAX:Int = 20;
+	static function touchStashLru(key:String):Void
+	{
+		var idx:Int = sessionStashLru.indexOf(key);
+		if (idx >= 0) sessionStashLru.splice(idx, 1);
+		sessionStashLru.push(key);
+		while (sessionStashLru.length > SESSION_STASH_LRU_MAX)
+		{
+			var oldest:String = sessionStashLru.shift();
+			sessionStashBySong.remove(oldest);
+		}
+	}
 	var stashedNotes:Array<Dynamic> = [];
 	var stashedRenderedNotes:FlxTypedGroup<Note>;
 	/** Raw note type names, index-aligned with the Note type dropdown (0.7.3 style). */
@@ -2492,12 +2507,25 @@ class OldChartingState063 extends OldEditorState
 
 	var lastSecBeats:Float = 0;
 	var lastSecBeatsNext:Float = 0;
+	/** 安全摘掉一张网格位图的全局缓存引用，避免重建时累积原生内存。 */
+	function disposeGridBitmap(spr:FlxSprite):Void
+	{
+		if (spr == null) return;
+		var g:flixel.graphics.FlxGraphic = spr.graphic;
+		if (g != null) FlxG.bitmap.remove(g);
+	}
+
 	function reloadGridLayer() {
 		columns = getColumns();
 		syncChartManiaGlobals();
 		updateIconPositions();
 		// Re-size the judgement line in place (keeps quant.sprTracker valid).
 		if (strumLine != null) strumLine.makeGraphic(Std.int(GRID_SIZE * columns), 4);
+		// 兜底：真要重建网格时（改节拍/缩放），先把旧网格位图从全局缓存摘掉。
+		// FlxGridOverlay.create 用 unique key 入缓存，clear() 只断 group 引用不会释放，
+		// 不在这里移除的话每次重建都永久泄漏一张位图。
+		disposeGridBitmap(gridBG);
+		disposeGridBitmap(nextGridBG);
 		gridLayer.clear();
 		gridBG = FlxGridOverlay.create(GRID_SIZE, GRID_SIZE, GRID_SIZE * columns, Std.int(GRID_SIZE * getSectionBeats() * 4 * zoomList[curZoom]));
 
@@ -2546,8 +2574,11 @@ class OldChartingState063 extends OldEditorState
 		updateGrid();
 
 		lastSecBeats = getSectionBeats();
+		// 修复：原代码漏了赋值，lastSecBeatsNext 恒为 0，导致 changeSection 里
+		// `blah2 != lastSecBeatsNext` 恒成立 —— 每次切小节都重建网格，
+		// 每张网格位图以 unique key 进 FlxG.bitmap 缓存且不释放，播放中原生内存持续涨。
 		if(sectionStartTime(1) > FlxG.sound.music.length) lastSecBeatsNext = 0;
-		else getSectionBeats(curSec + 1);
+		else lastSecBeatsNext = getSectionBeats(curSec + 1);
 	}
 
 	function strumLineUpdateY()
@@ -2581,7 +2612,7 @@ class OldChartingState063 extends OldEditorState
 
 		if (FlxG.save.data.chart_waveformInst) {
 			var sound:FlxSound = FlxG.sound.music;
-			if (sound._sound != null && sound._sound.__buffer != null) {
+			if (sound._sound != null && sound._sound.__buffer != null && sound._sound.__buffer.data != null) {
 				var bytes:Bytes = sound._sound.__buffer.data.toBytes();
 
 				wavData = waveformData(
@@ -2598,7 +2629,7 @@ class OldChartingState063 extends OldEditorState
 
 		if (FlxG.save.data.chart_waveformVoices) {
 			var sound:FlxSound = vocals;
-			if (sound._sound != null && sound._sound.__buffer != null) {
+			if (sound._sound != null && sound._sound.__buffer != null && sound._sound.__buffer.data != null) {
 				var bytes:Bytes = sound._sound.__buffer.data.toBytes();
 
 				wavData = waveformData(
@@ -3401,10 +3432,18 @@ class OldChartingState063 extends OldEditorState
 		var key:String = (songKey != null) ? songKey : Std.string(_song.song);
 		var copy:Array<Dynamic> = haxe.Json.parse(haxe.Json.stringify(stashedNotes));
 		if (copy.length == 0)
+		{
 			Reflect.deleteField(_song, STASH_FIELD);
+			sessionStashBySong.remove(key);
+			var li:Int = sessionStashLru.indexOf(key);
+			if (li >= 0) sessionStashLru.splice(li, 1);
+		}
 		else
+		{
 			Reflect.setField(_song, STASH_FIELD, copy);
-		sessionStashBySong.set(key, copy);
+			sessionStashBySong.set(key, copy);
+			touchStashLru(key); // LRU 淘汰，避免静态 Map 无限增长
+		}
 	}
 
 	// --- noteType truth mirror (ported from the 0.7.3 editor) ----------------

@@ -160,6 +160,21 @@ class OldChartingState073 extends OldEditorState
 	/** 会话级兜底：PlayState / Reload JSON / 换歌可能重建 SONG 对象导致挂载字段丢失。
 	 *  按歌曲名分别保存，避免切到别的歌再回来时把这份暂存冲掉（只活在本进程内）。 */
 	static var sessionStashBySong:Map<String, Array<Dynamic>> = new Map<String, Array<Dynamic>>();
+	// 会话缓存 LRU：按最近访问顺序记录曲名，防止静态 Map 随反复进出/换谱无限增长（内存泄漏）。
+	// 保留最近 20 首足以覆盖「试玩后 SONG 重建」的兜底场景，更早的曲目暂存已随谱面落盘字段保存。
+	static var sessionStashLru:Array<String> = [];
+	static inline var SESSION_STASH_LRU_MAX:Int = 20;
+	static function touchStashLru(key:String):Void
+	{
+		var idx:Int = sessionStashLru.indexOf(key);
+		if (idx >= 0) sessionStashLru.splice(idx, 1);
+		sessionStashLru.push(key);
+		while (sessionStashLru.length > SESSION_STASH_LRU_MAX)
+		{
+			var oldest:String = sessionStashLru.shift();
+			sessionStashBySong.remove(oldest);
+		}
+	}
 
 	// 轨道水平手动偏移量（多键时可手动左右滑动）
 	var trackScrollX:Float = GRID_SIZE;     // 默认右移一格，让 grid 整体左移，不挡右侧信息栏/帮助文本
@@ -2764,10 +2779,19 @@ class OldChartingState073 extends OldEditorState
 		var key:String = (songKey != null) ? songKey : Std.string(_song.song);
 		var copy:Array<Dynamic> = haxe.Json.parse(haxe.Json.stringify(stashedNotes));
 		if (copy.length == 0)
+		{
 			Reflect.deleteField(_song, STASH_FIELD);
+			// 空暂存也从会话 Map / LRU 移除，避免留下空条目
+			sessionStashBySong.remove(key);
+			var li:Int = sessionStashLru.indexOf(key);
+			if (li >= 0) sessionStashLru.splice(li, 1);
+		}
 		else
+		{
 			Reflect.setField(_song, STASH_FIELD, copy);
-		sessionStashBySong.set(key, copy);
+			sessionStashBySong.set(key, copy);
+			touchStashLru(key); // LRU 淘汰，避免静态 Map 无限增长
+		}
 	}
 
 	/** 清空暂存（Clear notes / Clear song），同时抹掉落盘字段与会话兜底，避免幽灵音符复活。 */
@@ -3168,6 +3192,14 @@ class OldChartingState073 extends OldEditorState
 		add(strumLineNotes);
 	}
 
+	/** 安全摘掉一张网格位图的全局缓存引用，避免重建时累积原生内存。 */
+	function disposeGridBitmap(spr:FlxSprite):Void
+	{
+		if (spr == null) return;
+		var g:flixel.graphics.FlxGraphic = spr.graphic;
+		if (g != null) FlxG.bitmap.remove(g);
+	}
+
 	function reloadGridLayer() {
 		// 对齐 Minty 新版：mania 改变时同步到 PlayState.SONG（确保运行态按键映射正确）
 		if (PlayState.SONG == null) {
@@ -3200,6 +3232,11 @@ class OldChartingState073 extends OldEditorState
 		rightIcon.setPosition(rightIconX, -100);
 
 		columns = (_song.mania * 2) + 3;
+		// 兜底：真要重建网格时（改节拍/缩放），先把旧网格位图从全局缓存摘掉。
+		// FlxGridOverlay.create 用 unique key 入缓存，clear() 只断 group 引用不会释放，
+		// 不在这里移除的话每次重建都永久泄漏一张位图。
+		disposeGridBitmap(gridBG);
+		disposeGridBitmap(nextGridBG);
 		gridLayer.clear();
 		gridBG = FlxGridOverlay.create(1, 1, columns, Std.int(getSectionBeats() * 4 * zoomList[curZoom]));
 		gridBG.antialiasing = false;
@@ -3270,8 +3307,11 @@ class OldChartingState073 extends OldEditorState
 		updateGrid();
 
 		lastSecBeats = getSectionBeats();
+		// 修复：原代码漏了赋值，lastSecBeatsNext 恒为 0，导致 changeSection 里
+		// `blah2 != lastSecBeatsNext` 恒成立 —— 每次切小节都重建网格，
+		// 每张网格位图以 unique key 进 FlxG.bitmap 缓存且不释放，播放中原生内存持续涨。
 		if(sectionStartTime(1) > FlxG.sound.music.length) lastSecBeatsNext = 0;
-		else getSectionBeats(curSec + 1);
+		else lastSecBeatsNext = getSectionBeats(curSec + 1);
 	}
 
 	function strumLineUpdateY()
@@ -3340,7 +3380,7 @@ class OldChartingState073 extends OldEditorState
 		else if(FlxG.save.data.chart_waveformOppVoices)
 			sound = opponentVocals;
 		
-		if (sound != null && sound._sound != null && sound._sound.__buffer != null) {
+		if (sound != null && sound._sound != null && sound._sound.__buffer != null && sound._sound.__buffer.data != null) {
 			var bytes:Bytes = sound._sound.__buffer.data.toBytes();
 
 			wavData = waveformData(
