@@ -42,8 +42,10 @@ class FunkinDebugDisplay extends Sprite
 	var fpsPeak:Int;
 	var gcMem:Float;
 	var gcMemPeak:Float;
-	var taskMem:Float;
+	var taskMem:Float;      // GC RESERVED（hxcpp 预留），非进程真实内存
 	var taskMemPeak:Float;
+	var procWs:Float;       // 真实进程工作集
+	var procCommit:Float;   // 真实进程提交量
 
 	var background:Shape;
 	var fpsGraph:FunkinStatsGraph;
@@ -66,6 +68,8 @@ class FunkinDebugDisplay extends Sprite
 		this.gcMemPeak = 0;
 		this.taskMem = 0;
 		this.taskMemPeak = 0;
+		this.procWs = 0;
+		this.procCommit = 0;
 
 		this.mode = ClientPrefs.data.fpsDebugMode;
 		applySettings();
@@ -236,7 +240,7 @@ class FunkinDebugDisplay extends Sprite
 			taskMemGraph.minValue = 0;
 			applyGraphConfig(taskMemGraph);
 			addChild(taskMemGraph);
-			taskMemGraph.textLines = ['TASK MEM: 0'];
+			taskMemGraph.textLines = ['PROC WS: 0'];
 			taskMemGraph.updateText();
 		}
 
@@ -319,6 +323,12 @@ class FunkinDebugDisplay extends Sprite
 			if (taskMem > taskMemPeak) taskMemPeak = taskMem;
 		}
 
+		// 真实进程内存（任务管理器口径），ProcessMemory 内部节流
+		var pm = backend.ProcessMemory.get();
+		pm.read();
+		procWs = pm.workingSet;
+		procCommit = pm.commit;
+
 		updateDisplay();
 		deltaTimeout = 0;
 	}
@@ -349,11 +359,16 @@ class FunkinDebugDisplay extends Sprite
 
 		if (supportsGCMem())
 		{
-			info.push('GC MEM: ${formatBytes(gcMem)} / ${formatBytes(gcMemPeak)}');
+			info.push('GC USE: ${formatBytes(gcMem)} / ${formatBytes(gcMemPeak)}');
 		}
 		if (supportsTaskMem())
 		{
-			info.push('TASK MEM: ${formatBytes(taskMem)} / ${formatBytes(taskMemPeak)}');
+			info.push('GC RSVD: ${formatBytes(taskMem)} / ${formatBytes(taskMemPeak)}');
+		}
+		if (procWs > 0 || procCommit > 0)
+		{
+			info.push('PROC WS: ${formatBytes(procWs)}');
+			info.push('COMMIT:  ${formatBytes(procCommit)}');
 		}
 
 		infoDisplay.text = info.join('\n');
@@ -383,9 +398,11 @@ class FunkinDebugDisplay extends Sprite
 
 		if (taskMemGraph != null)
 		{
-			taskMemGraph.maxValue = taskMemPeak;
-			taskMemGraph.update(taskMem);
-			taskMemGraph.textLines = ['TASK MEM: ${formatBytes(taskMem)} / ${formatBytes(taskMemPeak)}'];
+			var taskGraphVal:Float = (procWs > 0 || procCommit > 0) ? procWs : taskMem;
+			var taskGraphPeak:Float = (procWs > 0 || procCommit > 0) ? Math.max(procWs, procCommit) : taskMemPeak;
+			taskMemGraph.maxValue = taskGraphPeak;
+			taskMemGraph.update(taskGraphVal);
+			taskMemGraph.textLines = ['PROC WS: ${formatBytes(procWs)}  CM: ${formatBytes(procCommit)}'];
 			taskMemGraph.updateText();
 		}
 	}

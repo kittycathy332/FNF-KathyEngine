@@ -110,7 +110,11 @@ class KathyFPSCounterSettingsState extends MusicBeatState
 			{name: Language.get("fps_show_os_version_name"), desc: Language.get("fps_show_os_version_desc"), type: "bool", min: null, max: null, change: null},
 			{name: Language.get("fps_show_resolution_name"), desc: Language.get("fps_show_resolution_desc"), type: "bool", min: null, max: null, change: null},
 			{name: Language.get("fps_show_refresh_rate_name"), desc: Language.get("fps_show_refresh_rate_desc"), type: "bool", min: null, max: null, change: null},
-			{name: "FPS Counter Layer", desc: "Switch between Stage (screen-space) or Game (1280x720)", type: "fps_layer", min: null, max: null, change: null}
+			{name: "FPS Counter Layer", desc: "Switch between Stage (screen-space) or Game (1280x720)", type: "fps_layer", min: null, max: null, change: null},
+			{name: Language.get("fps_show_procmem_name"), desc: Language.get("fps_show_procmem_desc"), type: "bool", min: null, max: null, change: null},
+			{name: Language.get("fps_show_procws_name"), desc: Language.get("fps_show_procws_desc"), type: "bool", min: null, max: null, change: null},
+			{name: Language.get("fps_show_proccommit_name"), desc: Language.get("fps_show_proccommit_desc"), type: "bool", min: null, max: null, change: null},
+			{name: Language.get("fps_show_procpeak_name"), desc: Language.get("fps_show_procpeak_desc"), type: "bool", min: null, max: null, change: null}
 		];
 
 		bgSprite = new FlxSprite().loadGraphic(Paths.image('menuDesat'));
@@ -356,6 +360,10 @@ class KathyFPSCounterSettingsState extends MusicBeatState
 			case 20: return ClientPrefs.data.fpsShowResolution ? Language.get('enabled') : Language.get('disabled');
 			case 21: return ClientPrefs.data.fpsShowRefreshRate ? Language.get('enabled') : Language.get('disabled');
 			case 22: return ClientPrefs.data.fpsLayer;
+			case 23: return ClientPrefs.data.fpsShowProcMem ? Language.get('enabled') : Language.get('disabled');
+			case 24: return ClientPrefs.data.fpsShowProcWs ? Language.get('enabled') : Language.get('disabled');
+			case 25: return ClientPrefs.data.fpsShowProcCommit ? Language.get('enabled') : Language.get('disabled');
+			case 26: return ClientPrefs.data.fpsShowProcPeak ? Language.get('enabled') : Language.get('disabled');
 		}
 		return "";
 	}
@@ -380,6 +388,10 @@ class KathyFPSCounterSettingsState extends MusicBeatState
 			case 19: return ClientPrefs.data.fpsShowOSVersion ? OptionsConfig.OPTION_ON_COLOR : OptionsConfig.OPTION_OFF_COLOR;
 			case 20: return ClientPrefs.data.fpsShowResolution ? OptionsConfig.OPTION_ON_COLOR : OptionsConfig.OPTION_OFF_COLOR;
 			case 21: return ClientPrefs.data.fpsShowRefreshRate ? OptionsConfig.OPTION_ON_COLOR : OptionsConfig.OPTION_OFF_COLOR;
+			case 23: return ClientPrefs.data.fpsShowProcMem ? OptionsConfig.OPTION_ON_COLOR : OptionsConfig.OPTION_OFF_COLOR;
+			case 24: return ClientPrefs.data.fpsShowProcWs ? OptionsConfig.OPTION_ON_COLOR : OptionsConfig.OPTION_OFF_COLOR;
+			case 25: return ClientPrefs.data.fpsShowProcCommit ? OptionsConfig.OPTION_ON_COLOR : OptionsConfig.OPTION_OFF_COLOR;
+			case 26: return ClientPrefs.data.fpsShowProcPeak ? OptionsConfig.OPTION_ON_COLOR : OptionsConfig.OPTION_OFF_COLOR;
 		}
 		return FlxColor.WHITE;
 	}
@@ -402,6 +414,15 @@ class KathyFPSCounterSettingsState extends MusicBeatState
 		if(ClientPrefs.data.fpsShowMemPeak) {
 			if(ClientPrefs.data.fpsForceMB) textLines.push("Mem Peak: 3072MB");
 			else textLines.push("Mem Peak: 3GB");
+		}
+		// 真实进程内存预览（用占位值，与实际 FPSCounter 行格式一致）
+		if(ClientPrefs.data.fpsShowProcMem)
+		{
+			var showPeak:Bool = ClientPrefs.data.fpsShowProcPeak;
+			if(ClientPrefs.data.fpsShowProcWs)
+				textLines.push("Proc WS: 512MB" + (showPeak ? " / 768MB" : ""));
+			if(ClientPrefs.data.fpsShowProcCommit)
+				textLines.push("Commit: 2GB" + (showPeak ? " / 3GB" : ""));
 		}
 		if(ClientPrefs.data.fpsShowObjects) textLines.push("Objects: 42");
 
@@ -791,6 +812,10 @@ class KathyFPSCounterSettingsState extends MusicBeatState
 			case 19: ClientPrefs.data.fpsShowOSVersion = !ClientPrefs.data.fpsShowOSVersion;
 			case 20: ClientPrefs.data.fpsShowResolution = !ClientPrefs.data.fpsShowResolution;
 			case 21: ClientPrefs.data.fpsShowRefreshRate = !ClientPrefs.data.fpsShowRefreshRate;
+			case 23: ClientPrefs.data.fpsShowProcMem = !ClientPrefs.data.fpsShowProcMem;
+			case 24: ClientPrefs.data.fpsShowProcWs = !ClientPrefs.data.fpsShowProcWs;
+			case 25: ClientPrefs.data.fpsShowProcCommit = !ClientPrefs.data.fpsShowProcCommit;
+			case 26: ClientPrefs.data.fpsShowProcPeak = !ClientPrefs.data.fpsShowProcPeak;
 		}
 	}
 
@@ -829,6 +854,10 @@ class KathyFPSCounterSettingsState extends MusicBeatState
 			case 20: ClientPrefs.data.fpsShowResolution = false;
 			case 21: ClientPrefs.data.fpsShowRefreshRate = false;
 			case 22: ClientPrefs.data.fpsLayer = "Stage";
+			case 23: ClientPrefs.data.fpsShowProcMem = true;
+			case 24: ClientPrefs.data.fpsShowProcWs = true;
+			case 25: ClientPrefs.data.fpsShowProcCommit = true;
+			case 26: ClientPrefs.data.fpsShowProcPeak = true;
 		}
 
 		optionValues[index].text = getCurrentValue(index);
