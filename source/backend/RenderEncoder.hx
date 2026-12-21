@@ -99,6 +99,19 @@ class RenderEncoder
 		catch (e:Dynamic) return false;
 	}
 
+	/** ffmpeg 是否带 zscale 滤镜（10bit 抖动去色带用；老 build 可能没有） */
+	static function hasFilter(ffmpeg:String, name:String):Bool
+	{
+		try
+		{
+			var p = new Process(ffmpeg, ['-hide_banner', '-filters']);
+			var out:String = p.stdout.readAll().toString();
+			p.close();
+			return out.indexOf(name) >= 0;
+		}
+		catch (e:Dynamic) return false;
+	}
+
 	/** 起 pipe 进程；失败返回 false，由 RenderClock 回退到 PNG 模式 */
 	public static function begin(outputDir:String, width:Int, height:Int, fps:Int, crf:Int,
 		requestedEncoder:String, lossless:Bool, log:String->Void, preset:String = 'faster'):Bool
@@ -158,7 +171,45 @@ class RenderEncoder
 			}
 		}
 		else if (_encoder == 'h264_nvenc')
-			args = args.concat(['-c:v', 'h264_nvenc', '-preset', 'p5', '-rc', 'vbr', '-cq', Std.string(crf), '-pix_fmt', 'yuv420p']);
+		{
+			// 高画质链路（用户 2026-12-21 定案）：本地画质优先，接受大文件、可用 HEVC。
+			// 目标：高清晰度 + 平滑色阶 + 近无损，且无可见噪点。
+			//
+			// 色带根因：游戏内部 1280x720 的 8bit 渐变本身只有几级色阶，GPU 放大 3 倍后
+			// 每级变成 3px 台阶。gradfun 版用 ±1 随机噪点打散台阶 -> 肉眼可见噪点，已弃用。
+			// 正解：zscale 在 10bit 域做 error_diffusion 抖动，幅度 1/1024（肉眼不可见），
+			// 再以 10bit HEVC 无损编码保留。放大链路完全不动（4K RGBA 已由 GPU 双线性放大好）。
+			//
+			// img 输入是 4K RGBA，zscale 需显式声明输入色彩空间，否则报 "no path between
+			// colorspaces"。输出 yuv420p10le 给 hevc_nvenc 的 p010le。
+			// 无损用 -rc constqp -qp 0（注意 -cq 0 在 vbr 下不是无损，实测反而更小）。
+			var canZ:Bool = hasFilter(_ffmpeg, 'zscale');
+			var canHevc:Bool = hasEncoder(_ffmpeg, 'hevc_nvenc');
+			if (canZ && canHevc)
+			{
+				var zf:String = 'zscale=matrixin=709:primariesin=709:transferin=709'
+					+ ':rangein=full:matrix=709:primaries=709:transfer=709'
+					+ ':dither=error_diffusion';
+				args = args.concat([
+					'-vf', zf + ',format=yuv420p10le',
+					'-c:v', 'hevc_nvenc', '-pix_fmt', 'p010le',
+					'-rc', 'constqp', '-qp', '0'
+				]);
+				_encoder = 'hevc_nvenc';
+				log('[encoder] HEVC 10bit LOSSLESS: zscale error-diffusion dither '
+					+ '(1/1024, invisible) -> p010le qp=0 [local quality first]');
+			}
+			else
+			{
+				// 回退：ffmpeg 太老没有 zscale/hevc_nvenc。退回 H264 4:4:4（无抖动），
+				// 至少保留 256 色阶与清晰度，不引入噪点。
+				args = args.concat([
+					'-c:v', 'h264_nvenc', '-preset', 'p5', '-rc', 'vbr',
+					'-cq', Std.string(crf), '-pix_fmt', 'yuv444p', '-profile:v', 'high444p'
+				]);
+				log('[encoder] zscale/hevc_nvenc unavailable -> H264 4:4:4 (no dither, no noise)');
+			}
+		}
 		else
 			// preset 可配置（默认 faster）：ultrafast 最快但文件大，slow 最省体积但慢。
 			// tune animation 保留：针对卡通/像素风格与 UI 文字边缘优化。
