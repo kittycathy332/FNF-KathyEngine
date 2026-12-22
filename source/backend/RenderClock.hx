@@ -80,6 +80,8 @@ class RenderClock
 	static var _originPending:Bool = false;
 	public static var totalFrames:Int = 0;
 	public static var outputDir:String = '';
+	/** 最终成片路径：renders/<歌名>-<时间戳>/<歌名>-<时间戳>.mp4（与诊断资料同目录） */
+	public static var finalVideoPath:String = '';
 	public static var lastError:String = '';
 
 	static var _savedFixedTimestep:Bool = true;
@@ -207,7 +209,11 @@ class RenderClock
 		_cpuResizeCount = 0;
 
 		var root:String = Sys.getCwd() + 'renders/';
-		outputDir = root + sanitize(_songName) + '-' + DateTools.format(Date.now(), '%Y%m%d_%H%M%S') + '/';
+		// 成片与帧序列 / manifest / 日志同放一个子目录，文件名带歌名 + 时间戳，
+		// 不再统一叫 output.mp4；不同曲目 / 不同时间天然不重名。
+		var tag:String = sanitize(_songName) + '-' + DateTools.format(Date.now(), '%Y%m%d_%H%M%S');
+		outputDir = root + tag + '/';
+		finalVideoPath = outputDir + tag + '.mp4';
 		try
 		{
 			mkdir(root);
@@ -231,6 +237,7 @@ class RenderClock
 		logLine('[begin] ' + _songName + ' / ' + _fps + 'fps / '
 			+ (_lossless ? 'LOSSLESS (size locked to logical)' : _width + 'x' + _height));
 		logLine('[output] ' + outputDir);
+		logLine('[final video] ' + finalVideoPath);
 		logLine('[window] native=' + _savedWindowWidth + 'x' + _savedWindowHeight
 			+ ' logic=' + _savedLogicWidth + 'x' + _savedLogicHeight
 			+ ' -> prepare=' + _supersamplePending);
@@ -253,7 +260,7 @@ class RenderClock
 		if (_usePipe && !_encoderPending)
 		{
 			if (!RenderEncoder.begin(outputDir, _width, _height, _fps, d.renderCRF,
-				d.renderEncoder, false, logLine, d.renderPreset))
+				d.renderEncoder, false, logLine, d.renderPreset, finalVideoPath))
 			{
 				logLine('[fallback] pipe unavailable -> PNG sequence mode');
 				_usePipe = false;
@@ -490,7 +497,7 @@ class RenderClock
 				if (_usePipe)
 				{
 					if (!RenderEncoder.begin(outputDir, _width, _height, _fps, d.renderCRF,
-						d.renderEncoder, _lossless, logLine, d.renderPreset))
+						d.renderEncoder, _lossless, logLine, d.renderPreset, finalVideoPath))
 					{
 						logLine('[fallback] pipe unavailable -> PNG sequence mode');
 						_usePipe = false;

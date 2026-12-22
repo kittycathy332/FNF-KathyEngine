@@ -29,7 +29,8 @@ typedef RenderAudioInfo = {
  *
  * 取代「每帧 PNG 压缩 + 写盘 + 合成时二次解码」：
  *   - 渲染期起一个 ffmpeg 子进程，stdin 收 RGBA 原始帧，直接编码成无声 video_only.mp4
- *   - 收尾时再调一次 ffmpeg 混入原始 Inst/Voices 音轨
+ *   - 收尾时再调一次 ffmpeg 混入原始 Inst/Voices 音轨，成片保存在本次渲染的子目录
+ *   - 合成成功后删除无声中间片，避免输出里同时留下两个几乎等大的 MP4
  *   - 有视频过场时再调一次做片头拼接
  *
  * 所有日志通过 log 回调写到 RenderClock 的 render_log.txt。
@@ -41,6 +42,8 @@ class RenderEncoder
 	static var _encoder:String = 'libx264';
 	static var _preset:String = 'faster'; // x264 速度/压缩率权衡（ultrafast~slow）
 	static var _videoOnly:String = '';
+	/** 最终成片路径（由 RenderClock 传入，位于本次渲染子目录内） */
+	static var _finalVideo:String = '';
 	static var _outputDir:String = '';
 	static var _width:Int = 1280;
 	static var _height:Int = 720;
@@ -114,7 +117,8 @@ class RenderEncoder
 
 	/** 起 pipe 进程；失败返回 false，由 RenderClock 回退到 PNG 模式 */
 	public static function begin(outputDir:String, width:Int, height:Int, fps:Int, crf:Int,
-		requestedEncoder:String, lossless:Bool, log:String->Void, preset:String = 'faster'):Bool
+		requestedEncoder:String, lossless:Bool, log:String->Void, preset:String = 'faster',
+		finalVideoPath:String = ''):Bool
 	{
 		_outputDir = outputDir;
 		_width = width;
@@ -125,6 +129,8 @@ class RenderEncoder
 		_log = log;
 		_frames = 0;
 		_videoOnly = outputDir + 'video_only.mp4';
+		_finalVideo = (finalVideoPath != null && finalVideoPath != '')
+			? finalVideoPath : outputDir + 'output.mp4';
 
 		_ffmpeg = locate(log);
 		if (_ffmpeg == '') return false;
@@ -373,7 +379,7 @@ class RenderEncoder
 
 		if (code != 0 || !FileSystem.exists(_videoOnly)) return '';
 
-		var finalPath:String = _outputDir + 'output.mp4';
+		var finalPath:String = _finalVideo;
 		var audioMixed:Bool = false;
 		if (info.mixAudio)
 		{
@@ -398,17 +404,36 @@ class RenderEncoder
 			log('[encoder] video only (mixAudio=false or no usable audio)');
 		}
 
+		// 成片确认落盘后才清理无声中间片：mux/copy 失败时保留 video_only.mp4 供排错。
+		// 在无损 / HEVC 无损配置下这个中间片与成片几乎等大，留着会让输出目录多出一份重复视频。
+		if (FileSystem.exists(finalPath)) cleanupVideoOnly(finalPath, log);
+
 		if (info.cutscenes != null && info.cutscenes.length > 0 && FileSystem.exists(finalPath))
 		{
-			var joined:String = _outputDir + 'with_cutscenes.mp4';
+			var joined:String = finalPath.substr(0, finalPath.length - 4) + '_with_cutscenes.mp4';
 			if (joinCutscenes(finalPath, joined, info.cutscenes, audioMixed, log))
 			{
 				log('[encoder] cutscenes joined -> ' + joined);
+				cleanupVideoOnly(joined, log);
+				// joined 已取代 finalPath，否则目录里又会留下两个 MP4
+				try { if (finalPath != joined) FileSystem.deleteFile(finalPath); } catch (e:Dynamic) {}
 				return joined;
 			}
 			log('[encoder] cutscene join failed, delivering main video only');
 		}
 		return finalPath;
+	}
+
+	/** 删除无声中间片 video_only.mp4（仅在成片已生成后调用） */
+	static function cleanupVideoOnly(finalPath:String, log:String->Void):Void
+	{
+		if (_videoOnly == null || _videoOnly == finalPath || !FileSystem.exists(_videoOnly)) return;
+		try
+		{
+			FileSystem.deleteFile(_videoOnly);
+			log('[encoder] removed intermediate video_only.mp4');
+		}
+		catch (e:Dynamic) log('[encoder] remove video_only.mp4 failed: ' + Std.string(e));
 	}
 
 	static function fmtTime(sec:Float):String
