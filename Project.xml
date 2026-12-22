@@ -255,6 +255,9 @@
 		<permission>android.permission.READ_EXTERNAL_STORAGE</permission>
 		<permission>android.permission.WRITE_EXTERNAL_STORAGE</permission>
 		<permission>android.permission.POST_NOTIFICATIONS</permission>
+		<!-- 联网权限：更新检查 / 菜单 tips / 外部链接 / Discord RPC 都依赖它；
+		     缺失时 Android 上 curl 会报 "Couldn't resolve host name"，而浏览器正常 -->
+		<permission>android.permission.INTERNET</permission>
 		<!-- 前台保活服务：切后台后继续预解码 -->
 		<permission>android.permission.FOREGROUND_SERVICE</permission>
 		<permission>android.permission.FOREGROUND_SERVICE_SPECIAL_USE</permission>
