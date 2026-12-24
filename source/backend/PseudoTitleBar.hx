@@ -86,6 +86,7 @@ class PseudoTitleBar extends Sprite
 	private var _hideTimer:Float = 0;
 	private var _showDwell:Float = 0;
 	private var _lastFrame:Float = 0;
+	private var _layoutPending:Bool = false;
 	private var _isMaximized:Bool = false;
 	private var _hasRestore:Bool = false;
 	private var _restoreX:Int = 0;
@@ -269,6 +270,12 @@ class PseudoTitleBar extends Sprite
 	{
 		if (_window == null) _window = Lib.application.window;
 		if (_window == null || stage == null) return;
+
+		if (_layoutPending)
+		{
+			_layoutPending = false;
+			layout();
+		}
 
 		var now = haxe.Timer.stamp();
 		var dt = _lastFrame > 0 ? Math.min(0.1, now - _lastFrame) : 0.016;
@@ -626,12 +633,12 @@ class PseudoTitleBar extends Sprite
 
 	private function onWindowResize(_width:Int, _height:Int):Void
 	{
-		layout();
+		_layoutPending = true;
 	}
 
 	private function onWindowMove(_x:Float, _y:Float):Void
 	{
-		if (Math.abs(computeUIScale() - _uiScale) > 0.01) layout();
+		if (Math.abs(computeUIScale() - _uiScale) > 0.01) _layoutPending = true;
 	}
 
 	private function onWindowMouseUp(_x:Float, _y:Float, _button:Int):Void

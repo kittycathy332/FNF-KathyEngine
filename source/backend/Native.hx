@@ -71,11 +71,144 @@ WNDPROC originalWndProc = NULL;
 bool isClosingRequested = false;
 bool isCallbackInitialized = false;
 
+// Windows 拖动/缩放窗口时会进入系统模态循环，SDL/Lime 主循环被阻塞。
+// 标题栏拖动与边框缩放都改为非模态（见 WM_NCLBUTTONDOWN）；
+// WM_ENTERSIZEMOVE 定时器仅作为系统菜单/最大化等仍触发模态循环的兜底。
+#define KATHY_SIZEMOVE_TIMER_ID 0x4B54
+static void (*g_sizeMoveTick)() = nullptr;
+static void (*g_sizeMoveExit)() = nullptr;
+static UINT_PTR g_sizeMoveTimerId = 0;
+static bool g_sizeMoveActive = false;
+
+// 非模态标题栏拖动 / 边框缩放：绕开 DefWindowProc 的模态循环，主循环持续运行。
+static bool g_customSizeMove = false;
+static int g_customResizeEdges = 0; // 0=标题栏拖动；位掩码 1=left,2=top,4=right,8=bottom
+static POINT g_dragCursorStart = {0, 0};
+static RECT g_dragWindowStart = {0, 0, 0, 0};
+
+static LPCSTR getResizeCursor(int edges) {
+	switch (edges) {
+		case 1: case 4: return IDC_SIZEWE;
+		case 2: case 8: return IDC_SIZENS;
+		case 3: case 12: return IDC_SIZENWSE;
+		case 6: case 9: return IDC_SIZENESW;
+		default: return IDC_ARROW;
+	}
+}
+
 LRESULT CALLBACK CustomWndProc(HWND hWnd, UINT uMsg, WPARAM wParam, LPARAM lParam) {
 	// 只在初始化完成后才拦截关闭消息
 	if (isCallbackInitialized && uMsg == WM_CLOSE) {
 		isClosingRequested = true;
 		return 0; // 阻止默认的关闭行为
+	}
+	if (isCallbackInitialized) {
+		switch (uMsg) {
+			case WM_NCLBUTTONDOWN:
+				if (!g_customSizeMove) {
+					int edges = 0;
+					switch (wParam) {
+						case HTLEFT: edges = 1; break;
+						case HTRIGHT: edges = 4; break;
+						case HTTOP: edges = 2; break;
+						case HTBOTTOM: edges = 8; break;
+						case HTTOPLEFT: edges = 3; break;
+						case HTTOPRIGHT: edges = 6; break;
+						case HTBOTTOMLEFT: edges = 9; break;
+						case HTBOTTOMRIGHT: edges = 12; break;
+					}
+					if (wParam == HTCAPTION || edges != 0) {
+						if (GetForegroundWindow() != hWnd) SetForegroundWindow(hWnd);
+						GetCursorPos(&g_dragCursorStart);
+						GetWindowRect(hWnd, &g_dragWindowStart);
+						if (wParam == HTCAPTION && IsZoomed(hWnd)) {
+							// 最大化状态下拖标题栏：先还原，并按鼠标在屏幕中的水平比例定位
+							ShowWindow(hWnd, SW_RESTORE);
+							GetWindowRect(hWnd, &g_dragWindowStart);
+							MONITORINFO mi;
+							mi.cbSize = sizeof(mi);
+							GetMonitorInfo(MonitorFromPoint(g_dragCursorStart, MONITOR_DEFAULTTONEAREST), &mi);
+							int monW = mi.rcMonitor.right - mi.rcMonitor.left;
+							int winW = g_dragWindowStart.right - g_dragWindowStart.left;
+							int ratio = (winW > 0 && monW > 0)
+								? (g_dragCursorStart.x - mi.rcMonitor.left) * 100 / monW : 50;
+							if (ratio < 0) ratio = 0;
+							if (ratio > 100) ratio = 100;
+							g_dragWindowStart.left = mi.rcMonitor.left + (monW - winW) * ratio / 100;
+							g_dragWindowStart.top = mi.rcMonitor.top;
+						}
+						g_customSizeMove = true;
+						g_customResizeEdges = edges;
+						SetCapture(hWnd);
+						return 0; // 不让 DefWindowProc 进入模态移动/缩放循环
+					}
+				}
+				break;
+			case WM_MOUSEMOVE:
+				if (g_customSizeMove) {
+					POINT cur;
+					GetCursorPos(&cur);
+					int dx = cur.x - g_dragCursorStart.x;
+					int dy = cur.y - g_dragCursorStart.y;
+					if (g_customResizeEdges == 0) {
+						SetWindowPos(hWnd, NULL,
+							g_dragWindowStart.left + dx, g_dragWindowStart.top + dy, 0, 0,
+							SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+					} else {
+						int left = g_dragWindowStart.left;
+						int top = g_dragWindowStart.top;
+						int right = g_dragWindowStart.right;
+						int bottom = g_dragWindowStart.bottom;
+						int minW = GetSystemMetrics(SM_CXMINTRACK);
+						int minH = GetSystemMetrics(SM_CYMINTRACK);
+						if (g_customResizeEdges & 1) { left += dx; if (right - left < minW) left = right - minW; }
+						if (g_customResizeEdges & 4) { right += dx; if (right - left < minW) right = left + minW; }
+						if (g_customResizeEdges & 2) { top += dy; if (bottom - top < minH) top = bottom - minH; }
+						if (g_customResizeEdges & 8) { bottom += dy; if (bottom - top < minH) bottom = top + minH; }
+						SetWindowPos(hWnd, NULL, left, top, right - left, bottom - top,
+							SWP_NOZORDER | SWP_NOACTIVATE);
+						SetCursor(LoadCursor(NULL, getResizeCursor(g_customResizeEdges)));
+					}
+					return 0;
+				}
+				break;
+			case WM_LBUTTONUP:
+				if (g_customSizeMove) {
+					g_customSizeMove = false;
+					g_customResizeEdges = 0;
+					ReleaseCapture();
+					return 0;
+				}
+				break;
+			case WM_CAPTURECHANGED:
+				if (g_customSizeMove) {
+					g_customSizeMove = false;
+					g_customResizeEdges = 0;
+				}
+				break;
+			case WM_ENTERSIZEMOVE:
+				g_sizeMoveActive = true;
+				if (g_sizeMoveTimerId != 0) {
+					KillTimer(hWnd, g_sizeMoveTimerId);
+					g_sizeMoveTimerId = 0;
+				}
+				g_sizeMoveTimerId = SetTimer(hWnd, KATHY_SIZEMOVE_TIMER_ID, 16, NULL);
+				break;
+			case WM_TIMER:
+				if (wParam == KATHY_SIZEMOVE_TIMER_ID && g_sizeMoveActive) {
+					if (g_sizeMoveTick) g_sizeMoveTick();
+					return 0;
+				}
+				break;
+			case WM_EXITSIZEMOVE:
+				if (g_sizeMoveTimerId != 0) {
+					KillTimer(hWnd, g_sizeMoveTimerId);
+					g_sizeMoveTimerId = 0;
+				}
+				g_sizeMoveActive = false;
+				if (g_sizeMoveExit) g_sizeMoveExit();
+				break;
+		}
 	}
 	return CallWindowProc(originalWndProc, hWnd, uMsg, wParam, lParam);
 }
@@ -1023,6 +1156,58 @@ class Native
 		');
 		#end
 	}
+
+	/**
+	 * 是否正处于 Windows 系统模态拖动/缩放循环。
+	 * 此时 Lime 主循环被阻塞，项目侧可借此跳过 resize 重活。
+	 */
+	public static var isInSizeMove(get, never):Bool;
+
+	private static function get_isInSizeMove():Bool
+	{
+		#if (cpp && windows)
+		return untyped __cpp__('g_sizeMoveActive');
+		#else
+		return false;
+		#end
+	}
+
+	/**
+	 * 注册系统模态拖动/缩放期间的钩子（仅 Windows 桌面端生效）。
+	 * tick 只做重绘，不要重入 Lime 主循环。
+	 */
+	public static function setSizeMoveHandlers(tick:Void->Void, exit:Void->Void):Void
+	{
+		#if (cpp && windows)
+		sizeMoveTickHandler = tick;
+		sizeMoveExitHandler = exit;
+		if (!sizeMoveHooksInstalled)
+		{
+			sizeMoveHooksInstalled = true;
+			untyped __cpp__('
+				g_sizeMoveTick = {0};
+				g_sizeMoveExit = {1};
+			', cpp.Callable.fromStaticFunction(onSizeMoveTickCpp),
+			   cpp.Callable.fromStaticFunction(onSizeMoveExitCpp));
+		}
+		#end
+	}
+
+	#if (cpp && windows)
+	private static var sizeMoveHooksInstalled:Bool = false;
+	private static var sizeMoveTickHandler:Void->Void = null;
+	private static var sizeMoveExitHandler:Void->Void = null;
+
+	@:keep private static function onSizeMoveTickCpp():Void
+	{
+		if (sizeMoveTickHandler != null) sizeMoveTickHandler();
+	}
+
+	@:keep private static function onSizeMoveExitCpp():Void
+	{
+		if (sizeMoveExitHandler != null) sizeMoveExitHandler();
+	}
+	#end
 
 	#if (cpp && windows)
 	/**

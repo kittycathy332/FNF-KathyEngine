@@ -767,41 +767,17 @@ class Main extends Sprite
 
 		// Application.current.window.vsync = ClientPrefs.data.vsync;
 
-		// shader coords fix
+		// shader coords fix：窗口缩放期间可能一帧内收到多次 resize，统一标脏，
+		// 由每帧的 flushResizeRefresh() 合并执行一次（全平台通用）。
 		FlxG.signals.gameResized.add(function(w, h)
 		{
-			// 更新 fpsLayer / fpsVar 的缩放和偏移（随窗口大小变化）
-			// 注意：统一交给 updateFPSLayer() 管理，不要再单独给 fpsVar 传 ratio 缩放，
-			// 否则 Game 模式下 fpsLayer 已缩放，再加 fpsVar 自身缩放会叠加放大（甚至超出屏幕）。
-			updateFPSLayer();
-			
-			if (FlxG.cameras != null)
-			{
-				for (cam in FlxG.cameras.list)
-				{
-					if (cam != null && cam.filters != null)
-						resetSpriteCache(cam.flashSprite);
-				}
-			}
-
-			if (FlxG.game != null)
-				resetSpriteCache(FlxG.game);
+			requestResizeRefresh();
 		});
 
 		// 监听 stage 窗口大小变化，更新 FPS 计数器位置
 		Lib.current.stage.addEventListener(Event.RESIZE, function(e:Event):Void
 		{
-			// 先更新 fpsLayer 的缩放和偏移
-			updateFPSLayer();
-			
-			if (fpsVar != null)
-			{
-				fpsVar.positionFPS(10, 3, 1);
-			}
-			if (gameLogVar != null)
-			{
-				gameLogVar.updatePositionOnResize();
-			}
+			requestResizeRefresh();
 		});
 
 		#if (desktop && !mobile)
@@ -820,6 +796,8 @@ class Main extends Sprite
 		haxe.Timer.delay(function()
 		{
 			backend.Native.setCloseCallback();
+			// 注册 Windows 模态拖动/缩放的定时器重绘钩子
+			backend.Native.setSizeMoveHandlers(onSizeMoveTick, onSizeMoveExit);
 			// 窗口可能晚于 Main 构造才真正可见，这里再确认一次深色标题栏
 			applyDarkTitleBar();
 			// 启动关闭检查定时器
@@ -874,6 +852,46 @@ class Main extends Sprite
 			closeCheckTimer.stop();
 			closeCheckTimer = null;
 		}
+	}
+
+	// ---------------------------------------------------------------------
+	// Windows 模态拖动/缩放：定时器重绘（B，仅系统菜单等兜底场景）
+	// 标题栏拖动与边框缩放已改为非模态；若仍进入 DefWindowProc 模态循环，
+	// WM_TIMER 只负责把当前已渲染的帧重新画出来并 flip，绝不推进 FlxGame 逻辑。
+	// ---------------------------------------------------------------------
+	private static function onSizeMoveTick():Void
+	{
+		if (Lib.current == null || Lib.current.stage == null) return;
+
+		@:privateAccess
+		{
+			var stage = Lib.current.stage;
+			var win = stage.window;
+			if (win != null)
+			{
+				var w = Std.int(win.width * win.scale);
+				var h = Std.int(win.height * win.scale);
+				// 缩放窗口时同步 Stage 尺寸与 viewport；Event.RESIZE 的重活已被
+				// Native.isInSizeMove 短路，此处只做轻量更新。
+				if (w != stage.stageWidth || h != stage.stageHeight)
+					stage.__resize();
+			}
+			var prevForce = stage.__forceRender;
+			stage.__forceRender = true;
+			stage.__renderAfterEvent();
+			stage.__forceRender = prevForce;
+		}
+	}
+
+	private static function onSizeMoveExit():Void
+	{
+		// 松手后统一做一次完整刷新，补齐拖动期间跳过的 resetSpriteCache /
+		// PseudoTitleBar.layout / FPS 浮层定位等重活。
+		if (FlxG.stage != null)
+		{
+			@:privateAccess FlxG.stage.__resize();
+		}
+		flushResizeRefresh();
 	}
 
 	private static function startFadeOutAndExit():Void
@@ -1127,6 +1145,43 @@ class Main extends Sprite
 	// 每帧检测状态切换（仅在状态实例变化时刷新窗口标题，避免重复设置）
 	private static var _lastWindowTitleState:Dynamic = null;
 	private static var _lastAppliedWindowTitle:String = null;
+	// ---------------------------------------------------------------------
+	// resize 重活每帧合并（全平台）
+	// 缩放窗口时 WM_SIZE / Event.RESIZE / gameResized 可能一帧内触发多次，
+	// 这里只置脏标记，由 ENTER_FRAME 统一执行一次，避免重复 resetSpriteCache。
+	// ---------------------------------------------------------------------
+	private static var resizeRefreshPending:Bool = false;
+
+	private static function requestResizeRefresh():Void
+	{
+		resizeRefreshPending = true;
+	}
+
+	private static function flushResizeRefresh():Void
+	{
+		if (!resizeRefreshPending) return;
+		resizeRefreshPending = false;
+
+		// 统一交给 updateFPSLayer() 管理 fpsLayer / fpsVar，不要再单独给 fpsVar 传 ratio 缩放，
+		// 否则 Game 模式下 fpsLayer 已缩放，再加 fpsVar 自身缩放会叠加放大。
+		updateFPSLayer();
+
+		if (fpsVar != null) fpsVar.positionFPS(10, 3, 1);
+		if (gameLogVar != null) gameLogVar.updatePositionOnResize();
+
+		if (FlxG.cameras != null)
+		{
+			for (cam in FlxG.cameras.list)
+			{
+				if (cam != null && cam.filters != null)
+					resetSpriteCache(cam.flashSprite);
+			}
+		}
+
+		if (FlxG.game != null)
+			resetSpriteCache(FlxG.game);
+	}
+
 	private static function onWindowTitleFrame(_):Void
 	{
 		#if (debug && cpp && desktop && !mobile)
@@ -1142,6 +1197,8 @@ class Main extends Sprite
 			_lastWindowTitleState = cur;
 			updateWindowTitle(false);
 		}
+
+		flushResizeRefresh();
 	}
 
 	/**

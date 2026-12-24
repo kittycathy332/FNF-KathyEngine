@@ -11116,6 +11116,8 @@ function adaptNotesToNewTimes(oldTimes:Array<Float>)
 
 	function onWindowResized(e:Event):Void
 	{
+		if (backend.Native.isInSizeMove) return;
+
 		// 窗口/内部缓冲尺寸变化时，重新让背景铺满整个渲染缓冲区，避免黑边
 		resizeBg();
 
