@@ -15,7 +15,7 @@ import flixel.system.scaleModes.ChartingScaleMode;
 import flixel.system.scaleModes.BaseScaleMode;
 import flixel.addons.display.waveform.FlxWaveform;
 import flixel.addons.display.waveform.FlxWaveformBuffer;
-import flixel.addons.display.waveform.WaveformStreamBuilder;
+import backend.waveform.WaveformStreamBuilder;
 import flixel.addons.display.waveform.FlxWaveform.WaveformDrawMode;
 import flixel.addons.display.waveform.FlxWaveform.WaveformOrientation;
 import flixel.addons.display.waveform.FlxWaveform.WaveformAlignment;

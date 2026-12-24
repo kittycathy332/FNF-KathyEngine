@@ -1,3 +1,5 @@
+// [项目自有类，非 flixel 官方] 必须留在 flixel.system.scaleModes 包：
+// 写 FlxG.width / FlxG.height 受 @:allow(flixel.system.scaleModes) 授权，换包无法编译。
 package flixel.system.scaleModes;
 
 import flixel.FlxG;

@@ -1,7 +1,8 @@
-package flixel.addons.display.waveform;
+package backend.waveform;
 
 import haxe.Int64;
 import haxe.io.Bytes;
+import flixel.addons.display.waveform.FlxWaveformBuffer;
 import lime.media.AudioBuffer;
 import lime.utils.Float32Array;
 using flixel.addons.display.waveform._internal.BytesExt;
