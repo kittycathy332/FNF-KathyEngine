@@ -30,6 +30,8 @@ class RatingCounter extends FlxBasic
 	
 	// 当前评分数据引用
 	public var ratingsData:Array<Rating>;
+	// setVisible() 记录的显隐状态：updateCounters() 刷新计数时不得绕过它重新点亮文本
+	private var userVisible:Bool = true;
 	
 	// 动画参数
 	private static var ANIM_OFFSET:Float = 20; // 向右移动距离
@@ -205,7 +207,7 @@ class RatingCounter extends FlxBasic
 		}
 
 		// Sick+ 独立行：sickPlus 模式下显示 PlayState 中的 Sick+ 计数（纯统计，不并入 Sicks）
-		if (ClientPrefs.data.rmPerfect == 'sickPlus')
+		if (userVisible && ClientPrefs.data.rmPerfect == 'sickPlus')
 		{
 			var sickPlus:Int = states.PlayState.instance != null ? states.PlayState.instance.songSickPlus : 0;
 			sickPlusText.text = '[Sick+: ' + sickPlus + ']';
@@ -223,7 +225,7 @@ class RatingCounter extends FlxBasic
 		// 更新MA（仅在启用perfect时显示）
 		if (hasPerfect)
 		{
-			maText.visible = true;
+			maText.visible = userVisible;
 			if (perfects > 0 && MA_denominator > 0)
 			{
 				maText.text = 'MA: ' + FlxMath.roundDecimal(perfects / MA_denominator, 2);
@@ -346,6 +348,7 @@ class RatingCounter extends FlxBasic
 	 */
 	public function setVisible(visible:Bool):Void
 	{
+		userVisible = visible;
 		for (ratingText in ratingTexts)
 		{
 			ratingText.text.visible = visible;

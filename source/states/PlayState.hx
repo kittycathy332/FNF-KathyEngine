@@ -1765,7 +1765,8 @@ isReplaying = false;
 		msTimeTxt.setFormat(Paths.font('vcr.ttf'), 24, FlxColor.WHITE, RIGHT, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
 		msTimeTxt.scrollFactor.set();
 		msTimeTxt.alpha = 0;
-		msTimeTxt.visible = true;
+		// 与 popUpScore 的判定弹窗同组：HideHUD 下不显示毫秒文本
+		msTimeTxt.visible = !ClientPrefs.data.hideHud;
 		msTimeTxt.borderSize = 1.3;
 		/*mstimeTxt.y = comboSpr.y + 20;
 		mstimeTxt.x += comboSpr.x + 100;*/
@@ -1872,6 +1873,9 @@ isReplaying = false;
 		// 依据设置载入分数文字语言（auto 时跟随游戏语言）
 		ScoreLanguage.load();
 		scoreTxt.setFormat(Paths.font(ScoreLanguage.getScoreFont()), scoreTxt.size, FlxColor.WHITE, scoreTxt.alignment, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
+		// 原版 Psych 1.0.4 中 scoreTxt 无条件跟随 hideHud；此处统一再设一次，
+		// 兜住 Kade / V-Slice 两个样式分支（它们创建时漏写 visible 赋值，导致 HideHUD 下分数文字仍显示）。
+		scoreTxt.visible = !ClientPrefs.data.hideHud;
 
 		addToHUD(scoreTxt);
 
@@ -1977,6 +1981,8 @@ isReplaying = false;
 					uiGroup.add(noteTimer);
 				noteTimer.cameras = [camHUD];
 			}
+			// HideHUD 下隐藏箭头倒计时（Kathy/Leather 新增的 HUD 层，原版 Psych 无此元素）
+			noteTimer.visible = !ClientPrefs.data.hideHud;
 		}
 
 		startingSong = true;
@@ -2623,7 +2629,7 @@ isReplaying = false;
 			callOnScripts('onCountdownStarted');
 
 			// 创建游戏内按键显示覆盖层（复刻 JKPS 效果，跟随玩家键位）
-			if (ClientPrefs.data.keyViewer && keyViewer == null)
+			if (ClientPrefs.data.keyViewer && !ClientPrefs.data.hideHud && keyViewer == null)
 			{
 				keyViewer = new objects.KeyViewer();
 				add(keyViewer);
@@ -7982,7 +7988,7 @@ ensureNoteLodBuffer(lodCols, lodStride);
 			}
 		}
 
-		if (!ClientPrefs.data.rmmsTimeTxt && frameEmit) {
+		if (!ClientPrefs.data.rmmsTimeTxt && !ClientPrefs.data.hideHud && frameEmit) {
 			if (ClientPrefs.data.msTimingStyle == 'Kade') {
 				// ===== Kade 风格：复用原 msTimeTxt，覆盖为 Kade 样式（20px/1px黑描边/居中）=====
 				if (!msTimeTxtKadeStyle) {
