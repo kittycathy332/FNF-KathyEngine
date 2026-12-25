@@ -241,10 +241,6 @@ class FPSCounter extends Sprite
 			memoryPeakMegas = memory;
 		}
 
-		// 真实进程内存（任务管理器口径），内部节流 0.5s
-		var procMem = backend.ProcessMemory.get();
-		procMem.read();
-
 		// 构建所有信息的文本 - 使用数组避免多余空行
 		var textLines:Array<String> = [];
 
@@ -256,19 +252,8 @@ class FPSCounter extends Sprite
 			textLines.push('FPS: $currentFPS$renderTag ${gcStateLabel()}');
 		}
 		if (ClientPrefs.data.fpsShowDelay) textLines.push('Delay: ${currentDelay}ms');
-		if (ClientPrefs.data.fpsShowRAM) textLines.push('GC RAM: ${formatMemory(memory)}');
-		if (ClientPrefs.data.fpsShowMemPeak) textLines.push('GC Peak: ${formatMemory(memoryPeakMegas)}');
-		// 真实进程内存（任务管理器口径），各指标独立开关
-		if (ClientPrefs.data.fpsShowProcMem && procMem.supported)
-		{
-			var showPeak:Bool = ClientPrefs.data.fpsShowProcPeak;
-			if (ClientPrefs.data.fpsShowProcWs)
-				textLines.push('Proc WS: ${formatMemory(procMem.workingSet)}'
-					+ (showPeak ? ' / ${formatMemory(procMem.peakWorkingSet)}' : ''));
-			if (ClientPrefs.data.fpsShowProcCommit)
-				textLines.push('Commit: ${formatMemory(procMem.commit)}'
-					+ (showPeak ? ' / ${formatMemory(procMem.peakCommit)}' : ''));
-		}
+		if (ClientPrefs.data.fpsShowRAM) textLines.push('RAM: ${formatMemory(memory)}');
+		if (ClientPrefs.data.fpsShowMemPeak) textLines.push('MEM Peak: ${formatMemory(memoryPeakMegas)}');
 		if (ClientPrefs.data.fpsShowObjects) textLines.push('Objects: $objectCount');
 		var batteryInfo:String = MobileUtil.getBatteryText();
 		if (batteryInfo.length > 0) textLines.push(batteryInfo);

@@ -428,12 +428,8 @@ import haxe.io.BytesInput;
 	public var fpsFontSize:Int = 14; // FPS计数器字体大小
 	public var fpsShowFPS:Bool = true; // 显示FPS
 	public var fpsShowDelay:Bool = true; // 显示延迟
-	public var fpsShowRAM:Bool = false; // 显示内存使用（GC 堆 USAGE）
-	public var fpsShowMemPeak:Bool = false; // 显示内存峰值（GC 堆 Peak）
-	public var fpsShowProcMem:Bool = true; // 显示真实进程内存总开关
-	public var fpsShowProcWs:Bool = true; // 显示真实进程工作集
-	public var fpsShowProcCommit:Bool = true; // 显示真实进程提交量
-	public var fpsShowProcPeak:Bool = true; // 显示真实进程峰值
+	public var fpsShowRAM:Bool = true; // 显示内存使用
+	public var fpsShowMemPeak:Bool = true; // 显示内存峰值
 	public var fpsShowObjects:Bool = true; // 显示对象数量
 	public var fpsBgEnabled:Bool = false; // 是否启用FPS计数器背景
 	public var fpsBgColor:FlxColor = 0xFF000000; // FPS计数器背景颜色
