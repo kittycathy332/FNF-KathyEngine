@@ -5345,7 +5345,7 @@ if(_shouldReset) Conductor.songPosition = 0;
 		refreshDedupeButtons();
 	}
 
-	// 叠加标记：统计当前小节渲染音符/事件中"同一网格行（步）+ 同一 UI 列/事件轨"的数量，
+	// 叠加标记：统计当前小节渲染音符/事件中"同一 strumTime + 同一 UI 列/事件轨"的数量，
 	// 数量 > 1 时在该格子右下角显示 "xN"（文本右缘/底缘贴格线）；标记层 add 在箭头之上。
 	// 允许重叠（复制粘贴等产生的同格多音符），仅作视觉提示，不阻止、不清理。
 	function updateOverlapMarkers():Void
@@ -5359,18 +5359,20 @@ if(_shouldReset) Conductor.songPosition = 0;
 		for (note in curRenderedNotes)
 		{
 			if (note == null || !note.exists) continue;
-			var row:Int = Math.round(note.chartY / (GRID_SIZE * curZoom));
+			// 用 strumTime 精确分组（与 dedupeSection 判重口径一致）；
+			// 不能对步位置取整：放大/高 Snap 下相邻格可落在同一步的不同小数位，取整会误合成同格。
+			var timeKey:String = Std.string(note.strumTime);
 			var key:String;
 			if (!note.isEvent)
 			{
 				var uiCol:Int = noteDataToUIColumn(note.songData[1]);
 				if (uiCol < 0) continue; // 事件列占位等无效列
-				key = row + '|' + uiCol;
+				key = timeKey + '|' + uiCol;
 			}
 			else
 			{
 				var ev:EventMetaNote = cast note;
-				key = row + '|ev' + ev.eventTrackIndex;
+				key = timeKey + '|ev' + ev.eventTrackIndex;
 			}
 			if (counts.exists(key)) counts.set(key, counts.get(key) + 1);
 			else counts.set(key, 1);
@@ -5816,7 +5818,7 @@ if(_shouldReset) Conductor.songPosition = 0;
 
 		var diffY:Float = FlxG.mouse.y - trackInfo.grid.y;
 		if(!FlxG.keys.pressed.SHIFT)
-			diffY -= diffY % (GRID_SIZE * curZoom / (curQuant/16)); // 乘 curZoom 以适配不同缩放
+			diffY -= diffY % (GRID_SIZE / (curQuant/16)); // 乘 curZoom 以适配不同缩放
 		if(trackInfo.nextGrid.visible) diffY = Math.min(diffY, trackInfo.grid.height + trackInfo.nextGrid.height);
 		else diffY = Math.min(diffY, trackInfo.grid.height);
 		if(trackInfo.prevGrid.visible) diffY = Math.max(diffY, -trackInfo.prevGrid.height);
