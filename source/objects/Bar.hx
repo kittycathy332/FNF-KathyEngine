@@ -34,6 +34,56 @@ class Bar extends FlxSpriteGroup
 	public var gradientLeftColor:FlxColor = FlxColor.WHITE;
 	public var gradientRightColor:FlxColor = FlxColor.BLACK;
 	var gradientBitmap:BitmapData = null;
+	var _legacyNumDivisions:Int = 100;
+
+	// ------------------------------------------------------------------
+	// 0.6.3 FlxBar compatibility accessors.
+	// In 0.6.3 PlayState.healthBar was a flixel.ui.FlxBar; 0.7.3+ uses this Bar.
+	// These names are additive and make HScript / runHaxeCode direct field access work as
+	// well as Lua reflection. Lua's 0.6.3 mode maps through psychlua.Compat063 first, so
+	// unmappable members still degrade to a warning instead of throwing.
+	// ------------------------------------------------------------------
+	public var min(get, never):Float;
+	public var max(get, never):Float;
+	public var range(get, never):Float;
+	/** Value represented by one percent of the bar (FlxBar.pct means range / 100). */
+	public var pct(get, never):Float;
+	/** Real value between min and max (FlxBar.value), backed by percent. */
+	public var value(get, set):Float;
+	/** FlxBar fill direction index: 0 = left-to-right, 1 = right-to-left. */
+	public var fillDirection(get, set):Int;
+	public var pxPerPercent(get, never):Float;
+	public var numDivisions(get, set):Int;
+	inline function get_min():Float return bounds.min;
+	inline function get_max():Float return bounds.max;
+	inline function get_range():Float return bounds.max - bounds.min;
+	inline function get_pct():Float return (bounds.max - bounds.min) / 100;
+	inline function get_pxPerPercent():Float return barWidth / 100;
+	inline function get_numDivisions():Int return _legacyNumDivisions;
+	inline function set_numDivisions(value:Int):Int { _legacyNumDivisions = value > 0 ? value : 100; return value; }
+	inline function get_fillDirection():Int return leftToRight ? 0 : 1;
+	inline function set_fillDirection(value:Int):Int { if (value == 0) leftToRight = true; else if (value == 1) leftToRight = false; return value; }
+	function get_value():Float
+	{
+		var lo:Float = bounds.min;
+		var hi:Float = bounds.max;
+		if (hi <= lo) return lo;
+		var p:Float = percent;
+		if (p < 0) p = 0; else if (p > 100) p = 100;
+		return lo + (p / 100) * (hi - lo);
+	}
+	function set_value(value:Float):Float
+	{
+		var lo:Float = bounds.min;
+		var hi:Float = bounds.max;
+		if (hi <= lo) return value;
+		var v:Float = value < lo ? lo : (value > hi ? hi : value);
+		percent = ((v - lo) / (hi - lo)) * 100;
+		return value;
+	}
+	// ------------------------------------------------------------------
+	// end FlxBar compatibility accessors
+	// ------------------------------------------------------------------
 
 	public function new(x:Float, y:Float, image:String = 'healthBar', valueFunction:Void->Float = null, boundX:Float = 0, boundY:Float = 1)
 	{

@@ -77,6 +77,15 @@ class LuaUtils
 			MusicBeatState.getVariables().set(variable, value);
 			return value;
 		}
+
+		// 0.6.3: PlayState.healthBar (and every objects.Bar) was a flixel.ui.FlxBar with a
+		// different public surface. Map its members onto the Bar fields instead of letting
+		// reflection throw Invalid field and abort the whole script.
+		if (Compat063.handles(instance, variable))
+		{
+			Compat063.set(instance, variable, value);
+			return value;
+		}
 		Reflect.setProperty(instance, variable, value);
 		return value;
 	}
@@ -115,6 +124,8 @@ class LuaUtils
 			if(retVal != null)
 				return retVal;
 		}
+		if (Compat063.handles(instance, variable))
+			return Compat063.get(instance, variable);
 		return Reflect.getProperty(instance, variable);
 	}
 
@@ -245,6 +256,11 @@ class LuaUtils
 			leArray = obj;
 			variable = split[split.length-1];
 		}
+		if (Compat063.handles(leArray, variable))
+		{
+			Compat063.set(leArray, variable, value);
+			return value;
+		}
 		if(allowMaps && isMap(leArray)) leArray.set(variable, value);
 		else Reflect.setProperty(leArray, variable, value);
 		return value;
@@ -260,6 +276,8 @@ class LuaUtils
 			variable = split[split.length-1];
 		}
 
+		if (Compat063.handles(leArray, variable))
+			return Compat063.get(leArray, variable);
 		if(allowMaps && isMap(leArray)) return leArray.get(variable);
 		return Reflect.getProperty(leArray, variable);
 	}

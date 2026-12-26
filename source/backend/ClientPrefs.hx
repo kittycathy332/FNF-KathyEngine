@@ -349,8 +349,9 @@ import haxe.io.BytesInput;
 
 	public var chartingVersion:String = '1.0.4-Kathy'; // 制谱器版本: '1.0.4-Kathy' | '1.0.4-Official' | '0.7.3' | '0.6.3'
 	// Lua API 兼容版本：决定 setObjectCamera / doTween* / makeAnimatedLuaSprite 等 API 的默认参数与行为
-	// 'auto' = 自动识别（暂时回落到 1.0.4），'1.0.4' = KathyEngine 原生（默认），'0.7.3' / '0.6.3' = 旧版脚本兼容
-	public var luaCompatVersion:String = '1.0.4';
+	// 'auto' = 自动识别模组脚本/谱面/healthBar 证据，无法判断时回落 1.0.4（默认）
+	// '1.0.4' = KathyEngine 原生，'0.7.3' / '0.6.3' = 手动指定旧版脚本兼容
+	public var luaCompatVersion:String = 'auto';
 	// 多版本脚本 API 兼容：关闭（默认）= 严格只暴露 luaCompatVersion 对应版本的 Psych API；
 	// 开启 = 目标版本优先，其它版本独有的 API 其次（KathyEngine 自有扩展始终不受影响）。
 	public var apiMultiVersionCompat:Bool = false;
@@ -1024,9 +1025,9 @@ class ClientPrefs {
 		if (data.rmPerfect == 'off')
 			data.rmPerfect = 'enable';
 
-		// Lua API 版本：选项里的 auto 已移除（等价于 1.0.4），老存档归一化为 1.0.4
-		if (data.luaCompatVersion == 'auto')
-			data.luaCompatVersion = '1.0.4';
+		// Lua API 版本：保留 auto（自动识别）；未知值回落到 auto，由 LuaCompatRouter 再校验。
+		if (data.luaCompatVersion == null || ['auto', '1.0.4', '0.7.3', '0.6.3'].indexOf(data.luaCompatVersion) < 0)
+			data.luaCompatVersion = 'auto';
 
 		// 键位预览样式重命名：ek/le → PsychEK/Leather（旧存档迁移，未知值回落到默认）
 		if (data.keyPreviewStyle == 'ek')
