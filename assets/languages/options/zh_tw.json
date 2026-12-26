@@ -776,7 +776,7 @@
     "charting_msg_nothingdedupe": "本小節未發現重複項",
     "charting_copylastsec_button": "複製前X個小節",
     "charting_copysec_button": "複製（小節）",
-    "charting_desktop_tips": "W/S/滑鼠滾輪 - 移動指揮時間（Shift 4 倍 / Alt 1/4）\nA/D - 上/下一小節（Shift 一次 4 小節）\nQ/E - 縮短/延長選中音符長條（Shift 4 倍）\n←/→ - 切換量化精度    Z/X - 縮小/放大\n\nF1 - 顯示/隱藏本說明\nF12 - 預覽譜面（從當前小節）\nEnter - 遊玩測試    Space - 播放/暫停\nHome/End - 首/末小節\nR - 回到本節開頭    Shift+R - 回到歌曲開頭\n[ / ] - 調整播放速度    Alt+[ / ] - 重置 1x\n\nAlt+滾輪 - 左右平移軌道（無限制）\n< / > - 左右平移一格軌道\n◀ / ▶ 按鈕 - 按住持續平移\n同時按住 ◀ ▶ 或 Alt+Home - 軌道回中\n\nAlt+左鍵 - 選擇音符    Shift+左鍵 - 選擇/取消\n右鍵 - 框選音符（可在設定改為刪除）\nDelete/Backspace - 刪除選中    Esc - 取消移動\n\nCtrl+Z/Y - 復原/重做\nCtrl+X/C/V - 剪下/複製/貼上\nCtrl+A - 全選當前小節\nCtrl+S - 快速儲存    Ctrl+F - 搜尋框",
+    "charting_desktop_tips": "W/S/滑鼠滾輪 - 移動指揮時間（Shift 4 倍 / Alt 1/4）\nA/D - 上/下一小節（Shift 一次 4 小節）\nQ/E - 縮短/延長選中音符長條（Shift 4 倍）\n←/→ - 切換量化精度    Z/X - 縮小/放大\n\nF1 - 顯示/隱藏本說明\nF12 - 預覽譜面（從當前小節）\nEnter - 遊玩測試    Space - 播放/暫停\nHome/End - 首/末小節\nR - 回到本節開頭    Shift+R - 回到歌曲開頭\n[ / ] - 調整播放速度    Alt+[ / ] - 重置 1x\n\nAlt+滾輪 - 左右平移軌道（無限制）\n◀ / ▶ 按鈕 - 按住持續平移\n同時按住 ◀ ▶ 或 Alt+Home - 軌道回中\n\nAlt+左鍵 - 選擇音符    Shift+左鍵 - 選擇/取消\n右鍵 - 框選音符（可在設定改為刪除）\nDelete/Backspace - 刪除選中    Esc - 取消移動\n\nCtrl+Z/Y - 復原/重做\nCtrl+X/C/V - 剪下/複製/貼上\nCtrl+A - 全選當前小節\nCtrl+S - 快速儲存    Ctrl+F - 搜尋框",
     "charting_duetsec_button": "二重唱",
     "charting_forhelptextm": "按 F 鍵查看幫助",
     "charting_forhelptextpc": "按 F1 鍵查看幫助",

@@ -4059,9 +4059,6 @@ if(_shouldReset) Conductor.songPosition = 0;
 				chartPanTargetX += wheel * GRID_SIZE;
 				chartPanConsumedWheel = true;
 			}
-			if (FlxG.keys.justPressed.COMMA) chartPanTargetX -= GRID_SIZE;  // <
-			if (FlxG.keys.justPressed.PERIOD) chartPanTargetX += GRID_SIZE; // >
-
 			var step:Float = trackButtonScrollSpeed * Math.min(elapsed, 1 / 30);
 			if (btnTrackLeft != null && btnTrackLeft.visible && btnTrackLeft.pressed) chartPanTargetX -= step;
 			if (btnTrackRight != null && btnTrackRight.visible && btnTrackRight.pressed) chartPanTargetX += step;
