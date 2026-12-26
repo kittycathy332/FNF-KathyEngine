@@ -11562,6 +11562,9 @@ function adaptNotesToNewTimes(oldTimes:Array<Float>)
 		if(waveformStyle == LIBRARY)
 		{
 			for (ws in waveformSprites) ws.visible = false;
+			#if (sys && lime_vorbis)
+			startWaveBuild(); // 补建缺失路径的分帧包络（进编辑器时波形未启用 / 之后新增目标 / 切回库版都靠这里兜底；已缓存或排队中的自动跳过）
+			#end
 			updateLibraryWaveform();
 			return;
 		}
@@ -11707,7 +11710,7 @@ function adaptNotesToNewTimes(oldTimes:Array<Float>)
 			if (fileBase == null) continue; // 该轨无独立音频，不建波形
 			var path:String = Paths.getSongAudioPath(PlayState.SONG.song, fileBase, _waveSongModDir);
 			if (path == null || path.length < 4) continue;
-			if (_waveFbBuffers.exists(path) || paths.indexOf(path) >= 0) continue; // 已缓存 / 已排队
+			if (_waveFbBuffers.exists(path) || paths.indexOf(path) >= 0 || _waveBuildPaths.indexOf(path) >= 0) continue; // 已缓存 / 本次已排队 / 正在分帧解码中
 			paths.push(path);
 		}
 

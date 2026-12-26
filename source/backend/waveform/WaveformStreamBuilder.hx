@@ -144,7 +144,11 @@ class WaveformStreamBuilder
 		@:privateAccess
 		var pair = new flixel.addons.display.waveform.FlxWaveformBuffer.ChannelPair(left, right);
 		@:privateAccess
-		return new FlxWaveformBuffer(envelopeRate, 16, channels, pair);
+		var fb = new FlxWaveformBuffer(envelopeRate, 16, channels, pair);
+		// 同一份包络 buffer 会被前台/后台多个 FlxWaveform 共享并缓存在 _waveFbBuffers 里，
+		// 默认 autoDestroy=true 会在某个精灵重新 loadData 时把它直接 destroy 掉 → 整条频谱空白。
+		fb.autoDestroy = false;
+		return fb;
 	}
 
 	#else
