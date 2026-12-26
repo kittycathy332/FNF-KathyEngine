@@ -98,7 +98,11 @@ class FunkinLua {
 		set('Function_Continue', LuaUtils.Function_Continue);
 		set('luaDebugMode', false);
 		set('luaDeprecatedWarnings', true);
-		set('version', MainMenuState.psychEngineVersion.trim());
+		var compatVersion:String = LuaCompatRouter.resolveVersion();
+		// Report the version being simulated, not only the fake-version setting. Plenty of
+		// 0.6.3/0.7.3 mods branch on `version`; 1.0.4 keeps the existing spoof behaviour.
+		set('version', compatVersion == LuaCompatRouter.VERSION_1_0_4 ? MainMenuState.psychEngineVersion.trim() : compatVersion);
+		set('compatEngine', compatVersion);
 		set('modFolder', this.modFolder);
 
 		// Song/Week shit
@@ -464,7 +468,8 @@ class FunkinLua {
 				spr.loadGraphic(Paths.image(image), animated, gridX, gridY);
 			}
 		});
-		Lua_helper.add_callback(lua, "loadFrames", function(variable:String, image:String, spriteType:String = 'auto') {
+		Lua_helper.add_callback(lua, "loadFrames", function(variable:String, image:String, ?spriteType:String = null) {
+			if (spriteType == null || spriteType.length == 0) spriteType = LuaCompatRouter.defaultSpriteType();
 			var split:Array<String> = variable.split('.');
 			var spr:FlxSprite = LuaUtils.getObjectDirectly(split[0]);
 			if(split.length > 1) {
@@ -556,6 +561,8 @@ class FunkinLua {
 
 		// gay ass tweens
 		Lua_helper.add_callback(lua, "startTween", function(tag:String, vars:String, values:Any = null, duration:Float, ?options:Any = null) {
+			// 1.0.4 returns the tween tag; 0.6.3/0.7.3 startTween returned nil.
+			var returnTag:Dynamic = LuaCompatRouter.is104() ? tag : null;
 			var penisExam:Dynamic = LuaUtils.tweenPrepare(tag, vars);
 			if(penisExam != null)
 			{
@@ -565,7 +572,9 @@ class FunkinLua {
 					if(tag != null)
 					{
 						var variables = MusicBeatState.getVariables();
-						var originalTag:String = 'tween_' + LuaUtils.formatVariable(tag);
+						// 1.0.4 reports the normalized 'tween_...' tag to callbacks; old versions
+						// reported the original tag passed by the script.
+						var originalTag:String = LuaCompatRouter.is104() ? 'tween_' + LuaUtils.formatVariable(tag) : tag;
 						variables.set(tag, FlxTween.tween(penisExam, values, duration, myOptions != null ? {
 							type: myOptions.type,
 							ease: myOptions.ease,
@@ -583,7 +592,7 @@ class FunkinLua {
 								if(myOptions.onComplete != null) game.callOnLuas(myOptions.onComplete, [originalTag, vars]);
 							}
 						} : null));
-						return tag;
+						return returnTag;
 					}
 					else FlxTween.tween(penisExam, values, duration, myOptions != null ? {
 						type: myOptions.type,
@@ -605,7 +614,7 @@ class FunkinLua {
 				else luaTrace('startTween: No values on 2nd argument!', false, false, FlxColor.RED);
 			}
 			else luaTrace('startTween: Couldnt find object: ' + vars, false, false, FlxColor.RED);
-			return null;
+			return returnTag;
 		});
 
 		Lua_helper.add_callback(lua, "doTweenX", function(tag:String, vars:String, value:Dynamic, duration:Float, ?ease:String = null) {
@@ -741,7 +750,8 @@ class FunkinLua {
 				game.callOnLuas('onTimerCompleted', [originalTag, tmr.loops, tmr.loopsLeft]);
 				//trace('Timer Completed: ' + tag);
 			}, loops));
-			return tag;
+			// 1.0.4 returns the timer tag; 0.6.3/0.7.3 returned nil.
+			return LuaCompatRouter.is104() ? tag : null;
 		});
 		Lua_helper.add_callback(lua, "cancelTimer", function(tag:String) LuaUtils.cancelTimer(tag));
 
@@ -1727,6 +1737,10 @@ class FunkinLua {
 		MobileFunctions.implement(this);
 		#if android AndroidFunctions.implement(this); #end
 
+		// Strict mode: after every built-in extension has registered, drop callbacks that
+		// belong to another Psych version. Kathy-only/platform callbacks are preserved.
+		LuaCompatRouter.filterLuaApi(lua);
+
 		for (name => func in customFunctions)
 		{
 			if(func != null)
@@ -1936,7 +1950,7 @@ class FunkinLua {
 				if(legacy && PlayState.instance != null) PlayState.instance.modchartTweens.set(originalTag, tw);
 			}
 			else FlxTween.tween(target, tweenValue, duration, {ease: LuaUtils.getTweenEaseByString(ease)});
-			return tag;
+			return LuaCompatRouter.is104() ? tag : null;
 		}
 		else luaTrace('$funcName: Couldnt find object: $vars', false, false, FlxColor.RED);
 		return null;
@@ -1968,7 +1982,7 @@ class FunkinLua {
 				variables.set(tag, tw);
 				// 旧版 PE 兼容：以原始 tag 额外写入 modchartTweens
 				if(legacy && PlayState.instance != null) PlayState.instance.modchartTweens.set(originalTag, tw);
-				return tag;
+				return LuaCompatRouter.is104() ? tag : null;
 		}
 		else FlxTween.tween(strumNote, data, duration, {ease: LuaUtils.getTweenEaseByString(ease)});
 		return null;

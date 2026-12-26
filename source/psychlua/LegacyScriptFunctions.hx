@@ -25,12 +25,16 @@ class LegacyScriptFunctions
 		// 0.6.3 used `changePresence`, current renamed it to `changeDiscordPresence`.
 		// Both delegate to DiscordClient.changePresence with the same scatter params,
 		// so the old name is just an alias.
-		#if DISCORD_ALLOWED
 		if (LuaCompatRouter.apiAllowed('changePresence'))
 			Lua_helper.add_callback(lua, "changePresence", function(details:String, ?state:String, ?smallImageKey:String, ?hasStartTimestamp:Bool, ?endTimestamp:Float) {
+				#if DISCORD_ALLOWED
 				DiscordClient.changePresence(details, state, smallImageKey, hasStartTimestamp, endTimestamp);
+				#else
+				// Mobile builds compile without Discord RPC. Registering the callback still matters:
+				// 0.6.3 scripts branch on/call changePresence and must not die on a nil global.
+				FunkinLua.luaTrace('changePresence: Discord RPC is not compiled into this platform build, call ignored', false, false, FlxColor.YELLOW);
+				#end
 			});
-		#end
 
 		// 0.6.3 / 0.7.3 cross-script global read/write, removed in current.
 		// Re-implemented by locating the target script in the running lua array.
@@ -115,7 +119,7 @@ class LegacyScriptFunctions
 			Lua_helper.add_callback(lua, "keyJustPressed", function(?name:String = null) {
 				if (name == null) name = LuaCompatRouter.defaultKeyName();
 				if (name == null) name = '';
-				name = name.toLowerCase().trim();
+				name = name.toLowerCase();
 				switch(name) {
 					case 'left': return PlayState.instance.controls.NOTE_LEFT_P;
 					case 'down': return PlayState.instance.controls.NOTE_DOWN_P;
@@ -127,7 +131,7 @@ class LegacyScriptFunctions
 			Lua_helper.add_callback(lua, "keyPressed", function(?name:String = null) {
 				if (name == null) name = LuaCompatRouter.defaultKeyName();
 				if (name == null) name = '';
-				name = name.toLowerCase().trim();
+				name = name.toLowerCase();
 				switch(name) {
 					case 'left': return PlayState.instance.controls.NOTE_LEFT;
 					case 'down': return PlayState.instance.controls.NOTE_DOWN;
@@ -139,7 +143,7 @@ class LegacyScriptFunctions
 			Lua_helper.add_callback(lua, "keyReleased", function(?name:String = null) {
 				if (name == null) name = LuaCompatRouter.defaultKeyName();
 				if (name == null) name = '';
-				name = name.toLowerCase().trim();
+				name = name.toLowerCase();
 				switch(name) {
 					case 'left': return PlayState.instance.controls.NOTE_LEFT_R;
 					case 'down': return PlayState.instance.controls.NOTE_DOWN_R;

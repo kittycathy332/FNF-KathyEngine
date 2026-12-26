@@ -88,7 +88,9 @@ class ExtraFunctions
 		Lua_helper.add_callback(lua, "keyJustPressed", function(?name:String = null) {
 			if (name == null) name = LuaCompatRouter.defaultKeyName();
 			if (name == null) name = '';
-			name = name.toLowerCase().trim();
+			name = name.toLowerCase();
+			// 1.0.4 trims the name (mods often write ' left '); 0.6.3/0.7.3 do not.
+			if (LuaCompatRouter.is104()) name = name.trim();
 			switch(name) {
 				case 'left': return PlayState.instance.controls.NOTE_LEFT_P;
 				case 'down': return PlayState.instance.controls.NOTE_DOWN_P;
@@ -103,7 +105,9 @@ class ExtraFunctions
 		Lua_helper.add_callback(lua, "keyPressed", function(?name:String = null) {
 			if (name == null) name = LuaCompatRouter.defaultKeyName();
 			if (name == null) name = '';
-			name = name.toLowerCase().trim();
+			name = name.toLowerCase();
+			// 1.0.4 trims the name (mods often write ' left '); 0.6.3/0.7.3 do not.
+			if (LuaCompatRouter.is104()) name = name.trim();
 			switch(name) {
 				case 'left': return PlayState.instance.controls.NOTE_LEFT;
 				case 'down': return PlayState.instance.controls.NOTE_DOWN;
@@ -118,7 +122,9 @@ class ExtraFunctions
 		Lua_helper.add_callback(lua, "keyReleased", function(?name:String = null) {
 			if (name == null) name = LuaCompatRouter.defaultKeyName();
 			if (name == null) name = '';
-			name = name.toLowerCase().trim();
+			name = name.toLowerCase();
+			// 1.0.4 trims the name (mods often write ' left '); 0.6.3/0.7.3 do not.
+			if (LuaCompatRouter.is104()) name = name.trim();
 			switch(name) {
 				case 'left': return PlayState.instance.controls.NOTE_LEFT_R;
 				case 'down': return PlayState.instance.controls.NOTE_DOWN_R;

@@ -1448,6 +1448,11 @@ isReplaying = false;
 		}
 		
 		#if (LUA_ALLOWED || HSCRIPT_ALLOWED)
+		// Automatic compatibility: decide once, before any script/HScript is built.
+		// The chart format must be the raw one saved in the file (Song.originalChartFormat),
+		// not the 'psych_v1_convert' left behind after an old chart is upgraded.
+		CompatAutoDetect.enterSong(Song.originalChartFormat);
+
 		// "SCRIPTS FOLDER" SCRIPTS
 		// Leather Engine API 兼容：设置非 off 时启用 LE API 运行时，并支持与 Psych API 共存——
 		// auto 模式下按脚本内容自动分流（LE API 脚本走 LeatherLuaScript，Psych API 脚本走 FunkinLua，
@@ -10142,6 +10147,8 @@ ensureNoteLodBuffer(lodCols, lodStride);
 	}
 
 	override function destroy() {
+		// Drop the per-song auto-detect overlay; the mod-level verdict stays cached.
+		CompatAutoDetect.leaveSong();
 		// 兜底：即使某个退出路径没经过 preStateSwitch，也要安全收尾渲染
 		// （关 ffmpeg 管道、恢复全局帧率、移除全局信号监听）
 		if (backend.RenderClock.active) backend.RenderClock.abort('PlayState destroyed');

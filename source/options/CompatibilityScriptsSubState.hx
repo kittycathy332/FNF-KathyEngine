@@ -54,11 +54,14 @@ class CompatibilityScriptsSubState extends BaseOptionsMenu
 
 		// Lua API 兼容版本
 
+		// Scan the current mod first so the auto-detect status line matches what scripts will see.
+		psychlua.CompatAutoDetect.ensureMod();
 		option = new Option(Language.get('lua_compat_version'),
-			Language.get("lua_compat_version_desc"),
+			Language.get("lua_compat_version_desc") + "\n" + psychlua.LuaCompatRouter.statusLine(),
 			'luaCompatVersion',
 			STRING,
 			psychlua.LuaCompatRouter.VERSIONS.copy());
+		option.onChange = function() { psychlua.CompatAutoDetect.invalidate(); };
 		addOption(option);
 
 		// 多版本 API 兼容（默认关闭：严格跟随上面的版本）

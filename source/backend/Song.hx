@@ -134,6 +134,12 @@ class Song
 	public var specialInst:String;
 	public var specialVocal:String;
 	public var specialEvents:String;
+	/**
+	 * Format written in the chart file before parseJSON() upgrades it (e.g. 'unknown' ->
+	 * 'psych_v1_convert'). Automatic compatibility detection needs the original value: a chart
+	 * that this engine upgraded is not evidence that the mod was written for 1.0.4.
+	 */
+	public static var originalChartFormat:String = null;
 
 	// ————————————————————————————————————————————————————————————
 	// 键数字段统一解析（mania / keyCount / playerKeyCount / opponentKeyCount）
@@ -682,6 +688,7 @@ public static function parseJSON(rawData:String, ?nameForError:String = null, ?c
 		{
 			var fmt:String = songJson.format;
 			if(fmt == null) fmt = songJson.format = 'unknown';
+			Song.originalChartFormat = Std.string(fmt);
 
 			switch(convertTo)
 			{
