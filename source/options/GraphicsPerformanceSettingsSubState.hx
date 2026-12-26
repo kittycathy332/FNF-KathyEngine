@@ -40,10 +40,18 @@ class GraphicsPerformanceSettingsSubState extends BaseOptionsMenu
 
 		var option: Option;
 
-
-
-
-
+		// SPAMCHART 设置入口：亮橙琥珀高亮，提示这是高密度谱面的专用子界面
+		option = new Option(Language.get('spamchart_settings'),
+			Language.get("spamchart_settings_desc"),
+			'_spamchartSettings',
+			BUTTON);
+		option.labelColor = 0xFFFFB84D;
+		option.onChange = function()
+		{
+			persistentUpdate = false;
+			openSubState(new SpamchartSettingsSubState());
+		};
+		addOption(option);
 
 		option = new Option(Language.get('gc_on_resume'),
 			Language.get("gc_on_resume_desc"),
@@ -223,43 +231,6 @@ class GraphicsPerformanceSettingsSubState extends BaseOptionsMenu
 				'loadingScreen',
 				BOOL);
 			addOption(option);
-		option = new Option(Language.get('max_notes_spawned_frame'),
-			Language.get("max_notes_per_frame_desc"),
-			'maxNotesPerFrame',
-			INT);
-		option.scrollSpeed = 60;
-		option.minValue = 0;
-		option.maxValue = 300;
-		option.changeValue = 5;
-		option.decimals = 0;
-		addOption(option);
-			option = new Option(Language.get('spam_chart_mode'),
-				Language.get("spam_chart_mode_desc"),
-				'spamChartMode',
-				STRING,
-				['OFF', 'AUTO', 'ON']);
-			option.valueLocalizations = [
-				'OFF' => Language.get('spam_chart_mode_off'),
-				'AUTO' => Language.get('spam_chart_mode_auto'),
-				'ON' => Language.get('spam_chart_mode_on')
-			];
-			addOption(option);
-			// 像素采样 LOD：高密度段同列每 K 屏幕像素只绘制一颗普通箭头（判定不受影响）
-			option = new Option(Language.get('note_pixel_lod'),
-				Language.get("note_pixel_lod_desc"),
-				'notePixelLod',
-				BOOL);
-			addOption(option);
-			option = new Option(Language.get('note_pixel_lod_spacing'),
-				Language.get("note_pixel_lod_spacing_desc"),
-				'notePixelLodSpacing',
-				INT);
-			option.minValue = 1;
-			option.maxValue = 32;
-			option.changeValue = 1;
-			option.decimals = 0;
-			option.displayFormat = '%v px';
-			addOption(option);
 			option = new Option(Language.get('max_splashes'),
 				Language.get("max_splashes_desc"),
 				'splashLimit',
@@ -329,16 +300,6 @@ class GraphicsPerformanceSettingsSubState extends BaseOptionsMenu
 			#end
 
 			// 是否显示进入歌曲时的加载界面
-		option = new Option(Language.get('batch_compact_notes'),
-			Language.get("batch_compact_notes_desc"),
-			'batchCompactNotes',
-			BOOL);
-		addOption(option);
-		option = new Option(Language.get('hide_missed_notes_cull'),
-			Language.get("hide_missed_notes_desc"),
-			'hideMissedNotes',
-			BOOL);
-		addOption(option);
 
 
 			// 图片资源加载失败时，就地显示「L 形角标 + 缺失路径」占位标记

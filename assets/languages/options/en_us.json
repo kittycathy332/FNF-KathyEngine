@@ -928,5 +928,8 @@
     "predecode_tool_pause": "Pause",
     "predecode_tool_resume": "Resume",
     "predecode_tool_paused": "Paused at {0} / {1}",
-    "predecode_tool_cancelled": "Cancelled. Kept {0} cached files."
+    "predecode_tool_cancelled": "Cancelled. Kept {0} cached files.",
+    "spamchart_menu": "SPAMCHART Settings",
+    "spamchart_settings": "SPAMCHART Settings",
+    "spamchart_settings_desc": "Performance and display options for dense and SPAM charts: SPAM chart tuning, per-frame spawn budget, note pixel sampling, frame-end batch note compact, and missed-note culling."
 }

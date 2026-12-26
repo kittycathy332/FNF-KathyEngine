@@ -168,7 +168,7 @@ class BaseOptionsMenu extends MusicBeatSubstate
 		{
 			var i:Int = _optionsBuildIndex;
 			var optionText:FlxText = new FlxText(0, 0, 0, optionsArray[i].name, OptionsConfig.SUBMENU_ITEM_SIZE);
-			optionText.setFormat(Paths.font(Language.get('game_font')), OptionsConfig.SUBMENU_ITEM_SIZE, FlxColor.WHITE, LEFT, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
+			optionText.setFormat(Paths.font(Language.get('game_font')), OptionsConfig.SUBMENU_ITEM_SIZE, optionsArray[i].labelColor, LEFT, FlxTextBorderStyle.OUTLINE, FlxColor.BLACK);
 			optionText.borderSize = 2;
 			optionText.antialiasing = ClientPrefs.data.antialiasing;
 			optionText.ID = i;

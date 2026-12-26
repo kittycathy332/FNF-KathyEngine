@@ -38,6 +38,8 @@ class Option
 	public var decimals:Int = 1;
 
 	public var displayFormat:String = '%v';
+	// 选项标签自定义颜色（默认白色；用于子界面入口等需要高亮标识的选项）
+	public var labelColor:Int = 0xFFFFFFFF;
 	// STRING 选项可选值的本地化显示映射（key = 存储值, value = 显示文案）。
 	// 存储值保持不变，仅影响列表/下拉中的显示。
 	public var valueLocalizations:Map<String, String> = null;

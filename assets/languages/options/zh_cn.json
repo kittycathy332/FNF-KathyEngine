@@ -918,5 +918,8 @@
     "predecode_tool_pause": "暂停",
     "predecode_tool_resume": "继续",
     "predecode_tool_paused": "已暂停于 {0} / {1}",
-    "predecode_tool_cancelled": "已取消。已保留 {0} 个缓存文件。"
+    "predecode_tool_cancelled": "已取消。已保留 {0} 个缓存文件。",
+    "spamchart_menu": "SPAMCHART 设置",
+    "spamchart_settings": "SPAMCHART 设置",
+    "spamchart_settings_desc": "集中管理高密度谱面与 SPAM 谱面的性能和显示选项：SPAM 谱面特调、单帧生成预算、音符像素采样、帧末批量音符 Compact 与错过音符剔除。"
 }
